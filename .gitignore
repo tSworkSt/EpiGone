@@ -1,0 +1,31 @@
+# .NET builds and local IDE state
+[Bb]in/
+[Oo]bj/
+[Pp]ublish/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Personal settings, notes and credentials
+.aws/
+.agents/
+.codex/
+.obsidian/
+.env
+.env.*
+ffmpeg.path
+epigone.txt
+config.txt
+
+# External programs, plugins and local test media
+*.exe
+*.dll
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+*.m4v
+*.wmv

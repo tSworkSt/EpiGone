@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="EpiGone/EpiGone.csproj" />
+  <Project Path="EpiGone.VideoLab/EpiGone.VideoLab.csproj" />
+</Solution>
