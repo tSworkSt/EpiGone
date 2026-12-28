@@ -26,6 +26,7 @@ Run `dotnet run --project EpiGone.VideoLab -- --live` from the repository root. 
 | Key with the mirror focused | Action |
 | --- | --- |
 | Space | Start filtering the region behind the window, or stop and clear the preview |
+| C | Toggle between the filtered picture and its [correction mask](#correction-mask) |
 | M | Toggle between the filtered picture and the [change map](#change-map) |
 | Q | Open the [adaptive grid](#adaptive-grid) or toggle its lines on the change map |
 | S or right-click | Open the [live settings](#live-settings) and see the frame rate |
@@ -37,8 +38,9 @@ Drag the title bar to select the area and resize the edges to change how much is
 The window takes mouse input. Moving, minimizing or closing can reveal the unfiltered desktop. Protected surfaces can appear black. Screenshots and recordings may show the underlying desktop instead of the mirror. No video is saved, and audio is untouched, so it leads the delayed picture.
 
 1. [LiveMirror.cs](Live/LiveMirror.cs) asks [Windows to exclude its own window from capture](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity). It refuses to start if Windows rejects the request.
-2. [LiveCapture.cs](Live/LiveCapture.cs) samples only the visible client rectangle at the chosen target FPS, excluding the borders and title bar. It scales large regions before the [GPU shader](Live/Dampen.glsl) and frame buffer. The shader applies the same rule everywhere. The offline 8 × 6 correction masks are absent.
-3. By default, two moving averages blend 25 frames around a center 12 frames behind capture. At 25 fps the nominal delay is 480 ms plus capture, processing and display time. Slower capture increases the delay. Space stops FFmpeg and discards the buffer. **Flashes can remain. This is a development preview and cannot establish viewing safety.**
+2. [LiveCapture.cs](Live/LiveCapture.cs) samples only the visible client rectangle at the chosen target FPS, excluding the borders and title bar. It scales large regions before the [GPU shader](Live/Dampen.glsl) and frame buffer. The shader applies the same rule everywhere.
+3. By default, two moving averages blend 25 frames around a center 12 frames behind capture. At 25 fps the nominal delay is 480 ms plus capture, processing and display time. Slower capture increases the delay.
+4. Optional [adaptive grid damping](#adaptive-grid-damping) limits remaining changes locally. Space stops FFmpeg and clears the buffer and grid history. **Flashes can remain. This is a development preview and cannot establish viewing safety.**
 
 ### Change map
 
@@ -61,25 +63,55 @@ Press **Q** to open the map with grid lines. Press **Q** again to hide or show t
 
 [AdaptiveGrid.cs](AdaptiveGrid.cs) starts with 64 × 64 squares at the processing resolution. Each square can split into four children, down to 8 × 8. The grid looks at how much signed brightness changes and color distances vary within a square. A single sample far from the local average can also trigger a split. Even a strong uniform change can leave a large square intact.
 
-Each measurement includes two extra samples on every side where available. This lets neighboring squares pick up a detail crossing their boundary. The drawn tiles still partition the image without overlap. Splits linger for 300 ms after the last trigger. The grid adds analysis work only while visible and has no effect on the filter.
+Each measurement includes two extra samples on every side where available. This lets neighboring squares pick up a detail crossing their boundary. The drawn tiles still partition the image without overlap. Splits linger for 300 ms after the last trigger.
+
+### Adaptive grid damping
+
+Press **S**, check **Adaptive grid damping**, then choose **Apply and save**. Watch the filtered picture. If the diagnostic map is open, press **M** to return. **Q** only controls the diagnostic grid.
+
+[AdaptiveDamping.cs](Live/AdaptiveDamping.cs) uses the same subdivision rules as the diagnostic view. It measures consecutive frames **after** the shader and blend. It accounts for the brightness slider when measuring, so a dim setting can still pick out a small moving edge. The raw map can show different tile boundaries.
+
+The first filtered frame sets the starting picture. For each later frame, each tile finds the largest remaining difference between the target and displayed blue, green or red values. That difference sets the pace for all pixels in the tile. Unchanged pixels stay put. A brief change can reverse before it reaches full strength, while a lasting change keeps advancing until it settles.
+
+The experimental limit is the selected brightness range divided by target FPS, rounded to at least one level per frame. At 22% and 25 fps this gives two levels per channel per frame. Damping adds CPU work and can cause motion trails or visible tile edges. It works even when the frame blend is off. Moving the mirror, changing settings or switching between the picture and the map restarts the history.
+
+At 22% and 60 fps the limit is one level. Every changed channel then takes exactly one step toward its target, whatever the tile shape. VideoLab skips the grid in this case. For larger steps, it measures blocks of pixels in parallel, then processes 64-row bands in parallel. Each band can still read changes on both sides of its boundary. The **Q** diagnostic remains available at every setting.
+
+### Feathering tile edges
+
+In **S** settings, enable **Adaptive grid damping**, set **Feather width** to 1–4 px, then choose **Apply and save**. Start at 4 px to see the widest transition. Set it to **Off** to compare with the original filter. The width is measured at the processing resolution. At a one-level step every changing channel already moves by the smallest possible amount, so the slider is disabled and keeps its saved value.
+
+[DampingFeather.cs](Live/DampingFeather.cs) records each tile's peak on a grid of 8 × 8 cells. Once all bands finish measuring, each shared edge takes the stronger damping of its two neighbors. Corners use all four neighbors. A cubic smoothstep fades that extra damping toward the interior. Four pixels reach halfway across the smallest tile.
+
+The filter changes how quickly a pixel approaches its own target. Stationary pixels keep their color. A moving edge may leave a slightly wider trail, and the extra pass costs CPU time. **C** shows the actual correction after feathering and rounding.
+
+### Correction mask
+
+Press **C** with the mirror focused. Lighter gray means the adaptive limiter held back a larger change. Black means it made no additional correction at that pixel. If the title says **Damping off**, press **S**, enable **Adaptive grid damping** and choose **Apply and save**. The mask stays black while that setting is off.
+
+The **M** map measures changes in the desktop input. The **C** mask compares two versions of the same frame after the shader and blend. [CorrectionMask.cs](CorrectionMask.cs) measures the largest absolute difference across the blue, green and red channels before and after adaptive damping. For example, if a channel needs to rise by 20 levels and advances by 4, its remaining difference is 16 levels.
+
+[CorrectionMaskView.cs](Live/CorrectionMaskView.cs) scales the result to the selected brightness range and caps the displayed gray at 56 out of 255 or the brightness limit, whichever is lower. The first frame starts black. As the picture catches up, the marks disappear without a separate fade. Press **C** again to return to the picture without restarting capture. Switching to or from the raw **M** and **Q** views still resets the buffer.
 
 ### Live settings
 
 Press **S** or right-click the mirror. Adjust the sliders, then choose **Apply and save**. The app saves the values in `%USERPROFILE%\.config\epigone\live.json` and restarts the live buffer once if the values changed. Closing the settings window discards unapplied changes. To restore the original damping, click **Defaults** and then **Apply and save**. These settings affect only live mode.
 
-| Slider | Default | Effect |
+| Control | Default | Effect |
 | --- | --- | --- |
 | Brightness | 22% | Amount of encoded luma retained |
 | Color | 6% | Amount of color difference retained, capped at the brightness setting |
 | Smoothing | 480 ms | Requested delay of the frame blend. Off removes the blend. |
 | Processing resolution | 960 px max | Limits the longer side before filtering. Native processes every captured pixel. |
 | Target FPS | 25 fps | Requests 10–60 desktop captures per second. Higher values increase work and buffer memory. |
+| Adaptive grid damping | Off | Limits changes separately in each tile of the filtered picture |
+| Feather width | Off | Tapers stronger damping into adjacent tiles over 1–4 processing pixels |
 
-The settings window shows the proposed processing dimensions and the actual rate of filtered frames reaching the window. If that rate stays below your target, try 640 px. The image may look softer. The selected desktop area stays the same.
+The settings window shows the proposed processing dimensions and the rate of frames reaching the window. Target FPS sets the requested capture rate. The actual rate depends on capture, filtering and drawing. For normal use, run `dotnet run -c Release --project EpiGone.VideoLab -- --live` from the repository root to enable compiler optimizations. If the rate stays below your target, try a lower processing resolution. The image may look softer. The selected desktop area stays the same.
 
 The blend uses the nearest whole number of frames on each side, with a minimum of one when smoothing is on. The panel shows the resulting nominal delay. For example, 480 ms uses 12 frames on either side at 25 fps and 24 at 50 fps. If the measured rate drops, the same number of frames spans more time. Older settings retain their smoothing value and start at 25 fps.
 
-To check the live path on an interactive Windows desktop, run `dotnet run --file tests/LiveChecks.cs` from the repository root. It uses controlled windows and a temporary settings file to check capture exclusion, damping, native and scaled alignment, map and grid toggles, sliders, frame reporting, persistence, reset and shutdown.
+To check the live path on an interactive Windows desktop, run `dotnet run --file tests/LiveChecks.cs` from the repository root. It uses synthetic frames, controlled windows and a temporary settings file to check capture exclusion, damping, feathered edges and corners, native and scaled alignment, diagnostic views, sliders, frame reporting, persistence, reset and shutdown.
 
 ## Render a new file
 

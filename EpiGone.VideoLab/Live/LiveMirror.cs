@@ -4,8 +4,10 @@ using System.Runtime.InteropServices;
 
 sealed class LiveMirror : Form
 {
+    private enum View { Picture, Changes, Grid, Mask }
+
     private const uint ExcludeFromCapture = 0x11;
-    private const string LiveTitle = "EpiGone  /  Live region     •     M   Map     •     Q   Grid     •     S   Settings";
+    private const string LiveTitle = "EpiGone  /  Live region     •     C   Mask     •     M   Map     •     Q   Grid     •     S   Settings";
     private const string MapTitle = "Change map   /   Q   Show grid     •     M   Live     •     Amber +   Cyan −   Violet color";
     private const string GridTitle = "Adaptive grid   /   Q   Hide grid     •     M   Live     •     Amber +   Cyan −   Violet color";
     private readonly string settingsPath;
@@ -15,7 +17,9 @@ sealed class LiveMirror : Form
     private Rectangle pictureBounds;
     private Rectangle windowedBounds;
     private CancellationTokenSource? session;
-    private bool live, dragging, closing, showChanges, showGrid;
+    private bool live, dragging, closing;
+    private volatile View view;
+    private bool ShowingChanges => view is View.Changes or View.Grid;
     private ChangeMapView? activeMap;
     private string status = "Stopped   •   Position this window over the area to filter";
 
@@ -85,22 +89,14 @@ sealed class LiveMirror : Form
             case Keys.S:
                 OpenSettings();
                 break;
+            case Keys.C:
+                SelectView(view == View.Mask ? View.Picture : View.Mask);
+                break;
             case Keys.M:
-                showChanges = !showChanges;
-                showGrid = false;
-                Text = showChanges ? MapTitle : LiveTitle;
-                RefreshCapture();
+                SelectView(ShowingChanges ? View.Picture : View.Changes);
                 break;
             case Keys.Q:
-                showGrid = !showGrid;
-                Text = showGrid ? GridTitle : MapTitle;
-                if (!showChanges)
-                {
-                    showChanges = true;
-                    RefreshCapture();
-                }
-                else if (activeMap != null)
-                    activeMap.ShowGrid = showGrid;
+                SelectView(view == View.Grid ? View.Changes : View.Grid);
                 break;
             case Keys.Space:
                 live = !live;
@@ -122,6 +118,36 @@ sealed class LiveMirror : Form
                 }
                 break;
         }
+    }
+
+    private void SelectView(View next)
+    {
+        bool wasRaw = ShowingChanges;
+        view = next;
+        UpdateTitle();
+
+        // Only crossing between the raw and filtered pipelines requires a new FFmpeg session.
+        if (wasRaw != ShowingChanges)
+        {
+            RefreshCapture();
+            return;
+        }
+        if (activeMap != null)
+            activeMap.ShowGrid = view == View.Grid;
+        Invalidate();
+    }
+
+    private void UpdateTitle()
+    {
+        Text = view switch
+        {
+            View.Changes => MapTitle,
+            View.Grid => GridTitle,
+            View.Mask when !settings.AdaptiveDamping =>
+                "Correction mask   /   Damping off     •     S   Enable adaptive grid damping     •     C   Live",
+            View.Mask => "Correction mask   /   C   Live     •     Black   None     •     Lighter   More damping",
+            _ => LiveTitle
+        };
     }
 
     private void OpenSettings()
@@ -157,6 +183,7 @@ sealed class LiveMirror : Form
         if (settings == next)
             return;
         settings = next;
+        UpdateTitle();
         RefreshCapture();
     }
 
@@ -174,7 +201,7 @@ sealed class LiveMirror : Form
     {
         using CancellationTokenSource stop = new();
         session = stop;
-        status = showChanges ? "Starting the change map…" : "Filling the frame buffer…";
+        status = ShowingChanges ? "Starting the change map…" : "Filling the frame buffer…";
         try
         {
             // Coalesce move/resize events from snapping, maximizing and DPI changes.
@@ -189,13 +216,13 @@ sealed class LiveMirror : Form
             // A capture and its bitmap must always use the same settings, even during cancellation.
             LiveSettings current = settings;
             Size size = current.ProcessingSize(source.Size);
-            ChangeMapView? map = showChanges
-                ? new ChangeMapView(size, current.Brightness) { ShowGrid = showGrid }
+            ChangeMapView? map = ShowingChanges
+                ? new ChangeMapView(size, current.Brightness) { ShowGrid = view == View.Grid }
                 : null;
             activeMap = map;
             pictureBounds = new Rectangle(PointToClient(source.Location), source.Size);
             using Bitmap buffer = new(size.Width, size.Height, PixelFormat.Format24bppRgb);
-            await Task.Run(() => LiveCapture.ReadAsync(source, current, map,
+            await Task.Run(() => LiveCapture.ReadAsync(source, current, map, () => view == View.Mask,
                 bytes => InvokeAsync(() => Present(buffer, bytes, stop.Token), stop.Token), stop.Token));
         }
         catch (Exception error) when (error is IOException or InvalidDataException or
@@ -264,13 +291,23 @@ sealed class LiveMirror : Form
         }
         else if (!dragging && session is not { IsCancellationRequested: true })
         {
-            string details = showChanges
-                ? "Amber rise    Cyan fall    Violet color change"
-                : $"Brightness {settings.Brightness}%    Color {settings.Color}%    Smoothing ~{settings.NominalDelayMs()} ms";
-            string view = showGrid ? "Adaptive grid" : showChanges ? "Change map" : "Live region";
-            TextRenderer.DrawText(e.Graphics, $"{view}   /   {status}\n" +
+            string details = view switch
+            {
+                View.Changes or View.Grid => "Amber rise    Cyan fall    Violet color change",
+                View.Mask when !settings.AdaptiveDamping => "Damping off    S   Enable adaptive grid damping",
+                View.Mask => "Black   No correction    Lighter gray   Stronger correction",
+                _ => $"Brightness {settings.Brightness}%    Color {settings.Color}%    Smoothing ~{settings.NominalDelayMs()} ms"
+            };
+            string name = view switch
+            {
+                View.Grid => "Adaptive grid",
+                View.Changes => "Change map",
+                View.Mask => "Correction mask",
+                _ => settings.AdaptiveDamping ? "Live region   /   Adaptive damping" : "Live region"
+            };
+            TextRenderer.DrawText(e.Graphics, $"{name}   /   {status}\n" +
                 $"{details}    Target {settings.TargetFps} fps\n\n" +
-                "M   Map      Q   Grid      S   Settings      Space   Start / stop      F11   Fullscreen      Esc   Exit\n" +
+                "C   Mask      M   Map      Q   Grid      S   Settings      Space   Start / stop      F11   Fullscreen      Esc   Exit\n" +
                 "Experimental. Flashes can remain. Moving or closing reveals the desktop.",
                 Font, ClientRectangle, ForeColor, TextFormatFlags.HorizontalCenter |
                 TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);

@@ -1,5 +1,5 @@
 // Quadtree leaves partition the image. Only the measurements overlap.
-sealed class AdaptiveGrid(Size size)
+sealed class AdaptiveGrid(Size size, int firstY = 0, int endY = int.MaxValue)
 {
     public const int RootSize = 64;
     public const int MinSize = 8;
@@ -15,7 +15,8 @@ sealed class AdaptiveGrid(Size size)
             throw new ArgumentException("Expected one complete change map.", nameof(changes));
 
         leaves.Clear();
-        for (int y = 0; y < size.Height; y += RootSize)
+        // A worker can own a band of whole roots while still sampling across its boundaries.
+        for (int y = firstY; y < Math.Min(endY, size.Height); y += RootSize)
             for (int x = 0; x < size.Width; x += RootSize)
                 Visit(changes, x, y, RootSize, nowMs);
         return leaves;

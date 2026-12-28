@@ -30,7 +30,9 @@ The renderer checks 48 regions in a first pass. It dims brief peaks and reduces 
 
 **Corrected videos can still contain flashes and the filter can introduce new changes.** See [the render notes](EpiGone.VideoLab/README.md#render-a-new-file) for supported formats, limitations and verification.
 
-Run `dotnet run --project EpiGone.VideoLab -- --live` for the experimental [live region](EpiGone.VideoLab/README.md#live-desktop-mirror). Position and resize the window over the area you want to filter. Space starts or stops capture and Esc exits. Press **S** or right-click for [live settings](EpiGone.VideoLab/README.md#live-settings). **M** toggles the [change map](EpiGone.VideoLab/README.md#change-map) for inspecting local brightness and color changes. **Q** shows the [adaptive grid](EpiGone.VideoLab/README.md#adaptive-grid) over the map. The live shader and frame blend currently omit the offline regional corrections.
+Run `dotnet run --project EpiGone.VideoLab -- --live` for the experimental [live region](EpiGone.VideoLab/README.md#live-desktop-mirror). Position and resize the window over the area you want to filter. Space starts or stops capture and Esc exits. Press **S** or right-click for [live settings](EpiGone.VideoLab/README.md#live-settings). Enable [adaptive grid damping](EpiGone.VideoLab/README.md#adaptive-grid-damping) to limit changes locally after the shader and frame blend.
+
+Press **C** to inspect the [correction mask](EpiGone.VideoLab/README.md#correction-mask). Lighter gray shows where adaptive damping has a stronger effect. **M** toggles the [change map](EpiGone.VideoLab/README.md#change-map) for inspecting local brightness and color changes in the input. **Q** shows the [adaptive grid](EpiGone.VideoLab/README.md#adaptive-grid) over that map.
 
 ### Audio limiter
 

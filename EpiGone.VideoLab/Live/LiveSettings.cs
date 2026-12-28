@@ -5,6 +5,7 @@ sealed record LiveSettings
 {
     public const int MinFps = 10, MaxFps = 60;
     public const int StepMs = 40, MaxSteps = 25;
+    public const int MaxFeather = AdaptiveGrid.MinSize / 2;
     public static readonly int[] Limits = [320, 480, 640, 800, 960, 1280, 1600, 1920, 2560, 0];
     public static readonly string DefaultPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "epigone", "live.json");
@@ -12,6 +13,8 @@ sealed record LiveSettings
     public int Brightness { get; init; } = 22;
     public int Color { get; init; } = 6;
     public int TargetFps { get; init; } = 25;
+    public bool AdaptiveDamping { get; init; }
+    public int FeatherPixels { get; init; }
     // Older files stored a 25 fps frame count. Each saved step still means 40 ms.
     [JsonPropertyName("Radius")]
     public int SmoothingSteps { get; init; } = FFmpeg.StrictRadius;
@@ -27,6 +30,9 @@ sealed record LiveSettings
 
     public int NominalDelayMs() => (int)Math.Round(BlendRadius() * 1000.0 / TargetFps);
 
+    // Roughly one second to cross the selected brightness range at the target FPS.
+    public int DampingStep() => Math.Max(1, (int)Math.Round(255 * Brightness / (100.0 * TargetFps)));
+
     // Scaling reduces the work per frame. The desktop rectangle is independent of this size.
     public Size ProcessingSize(Size source)
     {
@@ -40,7 +46,8 @@ sealed record LiveSettings
     }
 
     private bool IsValid() => Brightness is >= 1 and <= 100 && Color >= 0 && Color <= Brightness &&
-        TargetFps is >= MinFps and <= MaxFps && SmoothingSteps is >= 0 and <= MaxSteps && Limits.Contains(MaxEdge);
+        TargetFps is >= MinFps and <= MaxFps && SmoothingSteps is >= 0 and <= MaxSteps &&
+        FeatherPixels is >= 0 and <= MaxFeather && Limits.Contains(MaxEdge);
 
     public static LiveSettings Load(string path)
     {

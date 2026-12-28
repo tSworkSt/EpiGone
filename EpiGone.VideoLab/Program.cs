@@ -17,7 +17,8 @@ if (args is ["--help"])
     Console.WriteLine($"dotnet run -- {renderUsage}");
     Console.WriteLine("--strict starts at maximum damping (clarity 0). Higher clarity is opt-in.");
     Console.WriteLine("--test-sizes writes four separate files in render-sizes at 5%, 15%, 40% and 100%.");
-    Console.WriteLine("dotnet run -- --live   Space starts or stops capture. M toggles the map. Q toggles the adaptive grid. S opens settings.");
+    Console.WriteLine("dotnet run -- --live   Space starts or stops capture. S opens settings.");
+    Console.WriteLine("C toggles the adaptive correction mask. M toggles the change map. Q toggles its grid.");
     Console.WriteLine("Omit the path for the demo. Use --basics for the original A-E exercise.");
     return;
 }

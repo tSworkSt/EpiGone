@@ -3,7 +3,8 @@ using System.Diagnostics;
 // An owned tool window stays accessible even when the mirror is fullscreen.
 sealed class LiveSettingsForm : Form
 {
-    private readonly TrackBar brightness, color, smoothing, resolution, targetFps;
+    private readonly TrackBar brightness, color, smoothing, resolution, targetFps, feather;
+    private readonly CheckBox adaptive;
     private readonly Label summary, feedback, rate;
     private readonly Stopwatch interval = new();
     private int frames;
@@ -21,7 +22,7 @@ sealed class LiveSettingsForm : Form
         KeyPreview = true;
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
-        ClientSize = new Size(360, 482);
+        ClientSize = new Size(360, 580);
         BackColor = Color.FromArgb(25, 30, 36);
         ForeColor = Color.FromArgb(211, 221, 231);
 
@@ -36,7 +37,15 @@ sealed class LiveSettingsForm : Form
             index => LiveSettings.Limits[index] == 0 ? "Native" : $"{LiveSettings.Limits[index]} px max");
         targetFps = Slider("Target FPS", 308, LiveSettings.MinFps, LiveSettings.MaxFps, value => $"{value} fps");
 
-        feedback = Caption("", 18, 376, 324);
+        adaptive = new CheckBox
+        {
+            Name = "AdaptiveDamping", Text = "Adaptive grid damping",
+            Bounds = new Rectangle(18, 374, 324, 26)
+        };
+        Controls.Add(adaptive);
+        feather = Slider("Feather width", 406, 0, LiveSettings.MaxFeather,
+            value => value == 0 ? "Off" : $"{value} px");
+        feedback = Caption("", 18, 474, 324);
         feedback.Height = 42;
         feedback.ForeColor = Color.FromArgb(164, 183, 197);
         Button defaults = Command("Defaults", 18, 114, Color.FromArgb(51, 61, 72));
@@ -47,7 +56,8 @@ sealed class LiveSettingsForm : Form
 
         brightness.ValueChanged += LimitColor;
         color.ValueChanged += LimitColor;
-        foreach (TrackBar slider in new[] { brightness, color, smoothing, resolution, targetFps })
+        adaptive.CheckedChanged += (_, _) => ShowChanges();
+        foreach (TrackBar slider in new[] { brightness, color, smoothing, resolution, targetFps, feather })
             slider.ValueChanged += (_, _) => ShowChanges();
         SetValues(current);
         ResumeLayout(true);
@@ -89,7 +99,7 @@ sealed class LiveSettingsForm : Form
     private Button Command(string name, int left, int width, Color backColor)
     {
         Button button = new() { Text = name, Name = name, BackColor = backColor, FlatStyle = FlatStyle.Flat,
-            Bounds = new Rectangle(left, 426, width, 36) };
+            Bounds = new Rectangle(left, 524, width, 36) };
         button.FlatAppearance.BorderSize = 0;
         Controls.Add(button);
         return button;
@@ -102,19 +112,26 @@ sealed class LiveSettingsForm : Form
         smoothing.Value = settings.SmoothingSteps;
         resolution.Value = Array.IndexOf(LiveSettings.Limits, settings.MaxEdge);
         targetFps.Value = settings.TargetFps;
+        adaptive.Checked = settings.AdaptiveDamping;
+        feather.Value = settings.FeatherPixels;
         ShowChanges();
     }
 
     private LiveSettings Values() => new()
     {
         Brightness = brightness.Value, Color = color.Value, SmoothingSteps = smoothing.Value,
-        MaxEdge = LiveSettings.Limits[resolution.Value], TargetFps = targetFps.Value
+        MaxEdge = LiveSettings.Limits[resolution.Value], TargetFps = targetFps.Value,
+        AdaptiveDamping = adaptive.Checked, FeatherPixels = feather.Value
     };
 
     private void ShowChanges()
     {
         UpdateSummary();
-        feedback.Text = $"Color limit {brightness.Value}%. Blend delay ~{Values().NominalDelayMs()} ms at {targetFps.Value} fps.";
+        LiveSettings preview = Values();
+        feather.Enabled = preview.AdaptiveDamping && preview.DampingStep() > 1;
+        feedback.Text = preview.AdaptiveDamping && !feather.Enabled
+            ? "Feathering is inactive at one level per frame."
+            : $"Color limit {brightness.Value}%. Blend delay ~{preview.NominalDelayMs()} ms at {targetFps.Value} fps.";
     }
 
     public void UpdateSummary()

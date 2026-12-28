@@ -21,9 +21,9 @@ sealed class ChangeMapView
         ceiling = Math.Min(56, 255 * brightness / 100);
     }
 
-    public byte[] Render(ReadOnlySpan<byte> source)
+    public byte[] Render(byte[] source)
     {
-        ReadOnlySpan<SampleChange> changes = map.Measure(source);
+        ReadOnlySpan<SampleChange> changes = map.Measure(source).Span;
         // Brief changes leave a short fading trace in the view only.
         int fade = Math.Max(1, (int)Math.Round(ceiling * elapsed.Elapsed.TotalSeconds / 0.30));
         elapsed.Restart();

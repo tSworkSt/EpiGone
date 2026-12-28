@@ -2,7 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
-// Both views use the same capture rectangle, sample rate and processing dimensions.
+// The raw diagnostics and filtered views share a capture rectangle, rate and dimensions.
 static class LiveCapture
 {
     private static string Filter(Size source, Size output, LiveSettings settings, bool showChanges)
@@ -21,14 +21,18 @@ static class LiveCapture
         string hex = Convert.ToHexString(Encoding.UTF8.GetBytes(shader));
         int radius = settings.BlendRadius();
         string blend = radius == 0 ? "" : "," + FFmpeg.CenteredBlend(radius);
-        return input + $"format=bgra,libplacebo=custom_shader_bin={hex}:dithering=none,format=bgra" + blend;
+        // The picture is opaque. Drop the unused alpha channel before buffering and blending.
+        return input + $"format=bgra,libplacebo=custom_shader_bin={hex}:dithering=none,format=bgr24" + blend;
     }
 
     public static async Task ReadAsync(Rectangle source, LiveSettings settings, ChangeMapView? map,
-        Func<byte[], Task> present, CancellationToken stop)
+        Func<bool> showMask, Func<byte[], Task> present, CancellationToken stop)
     {
         Size output = settings.ProcessingSize(source.Size);
         string filter = Filter(source.Size, output, settings, map != null);
+        AdaptiveDamping? damping = map == null && settings.AdaptiveDamping
+            ? new AdaptiveDamping(output, settings) : null;
+        CorrectionMaskView? mask = null;
         ProcessStartInfo start = FFmpeg.CreateStartInfo([
             "-f", "gdigrab", "-framerate", settings.TargetFps.ToString(CultureInfo.InvariantCulture),
             "-draw_mouse", "0", "-fpsprobesize", "0", "-probesize", "32",
@@ -67,6 +71,14 @@ static class LiveCapture
                 byte[] display = map == null ? frame : map.Render(frame);
                 if (display.AsSpan().ContainsAnyExceptInRange((byte)0, ceiling))
                     throw new InvalidDataException("A live frame exceeded the display limit.");
+                if (damping != null)
+                    display = damping.Apply(display);
+                // Keep advancing the real picture even while the mask is visible.
+                if (map == null && showMask())
+                {
+                    mask ??= new CorrectionMaskView(output, settings.Brightness);
+                    display = mask.Render(frame, display);
+                }
                 await present(display); // Wait before reusing either buffer.
             }
         }
