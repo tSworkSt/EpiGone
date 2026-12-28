@@ -2,6 +2,7 @@
 
 const int lookaheadMs = 1000;
 const int maxSpikeMs = 350; // Try 150, then run the same demo again.
+const string renderUsage = "--render \"clip.mp4\" \"render.mkv\" [--strict [--clarity 0-5] | --threshold 0.10 | --baseline] [--test-sizes]";
 double threshold = 0.30;
 
 if (args is ["--basics"])
@@ -13,35 +14,12 @@ if (args is ["--basics"])
 if (args is ["--help"])
 {
     Console.WriteLine("dotnet run -- [\"clip.mp4\"] [--threshold 0.15]");
+    Console.WriteLine($"dotnet run -- {renderUsage}");
+    Console.WriteLine("--strict starts at maximum damping (clarity 0). Higher clarity is opt-in.");
+    Console.WriteLine("--test-sizes writes four separate files in render-sizes at 5%, 15%, 40% and 100%.");
+    Console.WriteLine("dotnet run -- --live   Space starts or stops capture. M toggles the map. Q toggles the adaptive grid. S opens settings.");
     Console.WriteLine("Omit the path for the demo. Use --basics for the original A-E exercise.");
     return;
-}
-
-string? path = null;
-for (int i = 0; i < args.Length; i++)
-{
-    if (args[i] == "--threshold")
-    {
-        if (++i >= args.Length || !double.TryParse(args[i].Replace(',', '.'),
-            System.Globalization.NumberStyles.AllowDecimalPoint,
-            System.Globalization.CultureInfo.InvariantCulture, out threshold) ||
-            !double.IsFinite(threshold) || threshold < 0 || threshold > 1)
-        {
-            Console.Error.WriteLine("Use --threshold with a number from 0 to 1, for example 0.15.");
-            Environment.ExitCode = 1;
-            return;
-        }
-    }
-    else if (path == null && !args[i].StartsWith("--"))
-    {
-        path = args[i];
-    }
-    else
-    {
-        Console.Error.WriteLine("Expected one quoted video path and an optional --threshold value. See --help.");
-        Environment.ExitCode = 1;
-        return;
-    }
 }
 
 Queue<Frame> pending = new();
@@ -55,11 +33,58 @@ double largestRise = 0;
 int largestRiseMs = 0;
 int largestRegion = 0;
 
-Console.WriteLine(path == null ? "VideoLab   |   4-second demo" : $"VideoLab   |   {Path.GetFileName(path)}");
-Console.WriteLine($"Lookahead {lookaheadMs} ms   |   Max pulse {maxSpikeMs} ms   |   Threshold {threshold:0.00####}");
-
 try
 {
+    if (args is ["--live"])
+    {
+        LiveMirror.Run();
+        return;
+    }
+
+    if (args is ["--render", ..])
+    {
+        int sizesIndex = Array.IndexOf(args, "--test-sizes");
+        bool testSizes = sizesIndex >= 3;
+        if (testSizes)
+            args = [.. args[..sizesIndex], .. args[(sizesIndex + 1)..]];
+
+        int clarity = 0;
+        (RenderMode mode, double renderThreshold) = args switch
+        {
+            [_, _, _] => (RenderMode.Normal, 0.10),
+            [_, _, _, "--threshold", string value] => (RenderMode.Normal, ParseThreshold(value)),
+            [_, _, _, "--strict"] => (RenderMode.Strict, 0.04),
+            [_, _, _, "--strict", "--clarity", string level] when int.TryParse(level, out clarity)
+                && clarity is >= 0 and <= 5 => (RenderMode.Strict, 0.04),
+            [_, _, _, "--baseline"] => (RenderMode.Baseline, 0.0),
+            _ => throw new ArgumentException($"Usage is {renderUsage}.")
+        };
+        await VideoRenderer.RenderAsync(args[1], args[2], mode, renderThreshold, maxSpikeMs, clarity, testSizes);
+        return;
+    }
+
+    string? path = null;
+    for (int i = 0; i < args.Length; i++)
+    {
+        if (args[i] == "--threshold")
+        {
+            threshold = ParseThreshold(++i < args.Length ? args[i] : "");
+        }
+        else if (path == null && !args[i].StartsWith("--"))
+        {
+            path = args[i];
+        }
+        else
+        {
+            Console.Error.WriteLine("Expected one quoted video path and an optional --threshold value. See --help.");
+            Environment.ExitCode = 1;
+            return;
+        }
+    }
+
+    Console.WriteLine(path == null ? "VideoLab   |   4-second demo" : $"VideoLab   |   {Path.GetFileName(path)}");
+    Console.WriteLine($"Lookahead {lookaheadMs} ms   |   Max pulse {maxSpikeMs} ms   |   Threshold {threshold:0.00####}");
+
     foreach ((int timeMs, Bitmap image) in VideoReader.Read(path))
     {
         Frame frame = Brightness.Measure(timeMs, image);
@@ -88,15 +113,29 @@ try
     else if (spikeCount == 0)
         Console.WriteLine($"No matching drop exceeded {threshold:0.00####} within {maxSpikeMs} ms of a rise.");
 }
-catch (System.ComponentModel.Win32Exception)
+catch (OperationCanceledException)
 {
-    Console.Error.WriteLine("Cannot start FFmpeg. Put ffmpeg.exe on PATH or set EPIGONE_FFMPEG to its full path.");
+    Console.Error.WriteLine("Render canceled.");
+    Environment.ExitCode = 130;
+}
+catch (System.ComponentModel.Win32Exception error)
+{
+    Console.Error.WriteLine($"Check ffmpeg.exe and ffprobe.exe on PATH or beside EPIGONE_FFMPEG. {error.Message}");
     Environment.ExitCode = 1;
 }
-catch (Exception error) when (error is IOException or InvalidDataException)
+catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
 {
     Console.Error.WriteLine(error.Message);
     Environment.ExitCode = 1;
+}
+
+static double ParseThreshold(string text)
+{
+    if (!double.TryParse(text.Replace(',', '.'), System.Globalization.NumberStyles.AllowDecimalPoint,
+        System.Globalization.CultureInfo.InvariantCulture, out double value) ||
+        !double.IsFinite(value) || value < 0 || value > 1)
+        throw new ArgumentException("Use --threshold with a number from 0 to 1, for example 0.15.");
+    return value;
 }
 
 void CheckOldest()

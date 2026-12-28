@@ -23,7 +23,7 @@ static class Brightness
         return new Frame(timeMs, levels);
     }
 
-    static double ToLinear(byte channel)
+    public static double ToLinear(byte channel)
     {
         double value = channel / 255.0;
 

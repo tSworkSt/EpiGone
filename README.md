@@ -1,26 +1,36 @@
 # EpiGone
 
-A Windows prototype for controlling loud audio and finding short changes in video brightness. The two parts currently run as separate .NET 10 console projects.
+A Windows prototype for controlling loud audio and reducing brief brightness and color changes in local videos. The two parts currently run as separate .NET 10 console projects.
 
 | Project | What works today |
 | --- | --- |
 | [EpiGone](EpiGone/Program.cs) | Controls a LoudMax limiter through Equalizer APO. |
-| [VideoLab](EpiGone.VideoLab/README.md) | Scans a local video for brightness pulses and reports their timestamps. |
+| [VideoLab](EpiGone.VideoLab/README.md) | Scans a video, renders corrected MKVs or filters the desktop region behind a movable window. |
 
 ## Get started
 
 Install the .NET 10 SDK on Windows. From the repository root, build both projects with `dotnet build EpiGone.slnx`.
 
-### Video analysis
+### Video analysis and rendering
 
-Install a recent FFmpeg build with `-stats_mux_pre` support. Put `ffmpeg.exe` on your PATH or set `EPIGONE_FFMPEG` to its full path. The first command analyzes a four-second demo in memory. The second scans a local clip.
+Install a recent FFmpeg build with FFprobe, `-stats_mux_pre`, `fsync`, `scale` with reference dimensions, `lut2` and FFV1 support. Put `ffmpeg.exe` on your PATH or set `EPIGONE_FFMPEG` to its full path. The first command analyzes a four-second demo in memory. The second scans a local clip. The last two render separate files with standard and maximum damping.
 
 ```powershell
 dotnet run --project EpiGone.VideoLab
 dotnet run --project EpiGone.VideoLab -- "clip.mp4" --threshold 0.15
+dotnet run --project EpiGone.VideoLab -- --render "clip.mp4" "render.mkv"
+dotnet run --project EpiGone.VideoLab -- --render "clip.mp4" "strict.mkv" --strict
 ```
 
-VideoLab measures brightness in four regions. It looks for a sudden rise followed by a drop within 350 ms. It reports measurements without displaying or modifying the video. Small patches and changes in color can go undetected. A scan cannot establish viewing safety. Live capture and visual correction are future work.
+The scanner measures brightness in four regions. It looks for a sudden rise followed by a drop within 350 ms. Small patches and changes in color can go undetected. A scan cannot establish viewing safety.
+
+The renderer checks 48 regions in a first pass. It dims brief peaks and reduces saturation around rapid color reversals in a second pass. Append `--baseline` for the unfiltered version. FFV1 files can be large.
+
+[Strict mode](EpiGone.VideoLab/README.md#maximum-damping) starts at clarity 0. It also darkens, desaturates and blends the entire video at 25 fps, including lasting cuts. Clarity stays fixed unless you choose a different level for a new render.
+
+**Corrected videos can still contain flashes and the filter can introduce new changes.** See [the render notes](EpiGone.VideoLab/README.md#render-a-new-file) for supported formats, limitations and verification.
+
+Run `dotnet run --project EpiGone.VideoLab -- --live` for the experimental [live region](EpiGone.VideoLab/README.md#live-desktop-mirror). Position and resize the window over the area you want to filter. Space starts or stops capture and Esc exits. Press **S** or right-click for [live settings](EpiGone.VideoLab/README.md#live-settings). **M** toggles the [change map](EpiGone.VideoLab/README.md#change-map) for inspecting local brightness and color changes. **Q** shows the [adaptive grid](EpiGone.VideoLab/README.md#adaptive-grid) over the map. The live shader and frame blend currently omit the offline regional corrections.
 
 ### Audio limiter
 
