@@ -28,6 +28,10 @@ sealed class ScrollTracker
 
     public void Measure(byte[] previous, byte[] current, PulseCorrection? pulses)
     {
+        // Even a short track needs duplicate frames to decay. Only skip an entirely idle tracker.
+        if (!Array.Exists(tracks, track => track.Count > 0) && previous.AsSpan().SequenceEqual(current))
+            return;
+
         // The entire previous picture stays read-only until this pass finishes.
         Parallel.For(0, rows, row =>
         {

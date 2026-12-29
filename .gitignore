@@ -16,6 +16,8 @@
 .env
 .env.*
 ffmpeg.path
+live.json
+live.failure.log
 epigone.txt
 config.txt
 

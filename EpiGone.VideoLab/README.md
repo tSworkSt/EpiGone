@@ -42,11 +42,11 @@ Mouse clicks normally go to the mirror. Press **T** over the live picture to sen
 
 The lower-left strip shows **ON** or **OFF** and the current shortcut. **Ctrl+Shift+F8** restores input from another app when Windows allows the global shortcut. If the strip shows **Alt+Tab → T**, switch back to EpiGone and press **T**. The local **T** toggle also works while EpiGone has focus. Click-through starts off and resets on a capture restart or diagnostic switch.
 
-Moving, minimizing or closing can reveal the unfiltered desktop. Protected surfaces can appear black. Screenshots and recordings may show the underlying desktop instead of the mirror. No video is saved, and audio is untouched, so it leads the delayed picture.
+Moving, minimizing or closing can reveal the unfiltered desktop. Protected surfaces can appear black. Screenshots and recordings may show the underlying desktop instead of the mirror. No video is saved, and audio is untouched, so it leads the delayed picture. Fullscreen Alt+Tab can briefly expose the original desktop. Win+Shift+S has also been reported to close the mirror. Stop playback before switching apps or using a screen snip.
 
 1. [LiveMirror.cs](Live/LiveMirror.cs) asks [Windows to exclude its own window from capture](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity). It refuses to start if Windows rejects the request.
 2. [LiveCapture.cs](Live/LiveCapture.cs) samples only the visible client rectangle at the chosen target FPS, excluding the borders and title bar. It scales large regions before the [GPU shader](Live/Dampen.glsl) and frame buffer. The shader applies the same rule everywhere.
-3. By default, two moving averages blend 25 frames around a center 12 frames behind capture. At 25 fps the nominal delay is 480 ms plus capture, processing and display time. Slower capture increases the delay.
+3. The default 40 ms radius at 24 fps blends three frames. The 280 ms pulse lookahead rounds to seven frames, so the center is about 292 ms behind capture. Processing and display take additional time. Slower capture increases the delay.
 4. Optional [adaptive blending](#adaptive-blending) restores some detail during gentle motion. [Adaptive grid damping](#adaptive-grid-damping) then limits remaining changes locally. [Pulse correction](#pulse-correction) can slow rises in regions where the detector has seen a matching drop. Space stops FFmpeg and clears all frame history. **Flashes can remain. This is a development preview and cannot establish viewing safety.**
 
 ### Windows test preview
@@ -68,9 +68,11 @@ The preview uses a configured absolute path from `EPIGONE_FFMPEG` or `ffmpeg.pat
 
 ### Adaptive blending
 
-Press **S**, check **Adaptive blending** and choose **Apply and save**. The box starts unchecked, including for existing profiles. It needs a **Smoothing radius** above zero. Try slowly moving a low-contrast window. Compare the same motion with just this box unchecked. Keep the other settings fixed.
+Press **S**, check **Adaptive blending** and choose **Apply and save**. New profiles start with this option on. It needs a **Smoothing radius** above zero. Try slowly moving a low-contrast window. Compare the same motion with just this box unchecked. Keep the other settings fixed.
 
-[LiveCapture.cs](Live/LiveCapture.cs) takes two pictures from the same shader pass. One uses the full temporal blend. The other shows the dimmed center frame, delayed by the same number of frames. Both refer to the same moment. FFmpeg sends one extra BGR frame per sample, which costs memory and can lower the received frame rate. The option adds no second lookahead window.
+[LiveCapture.cs](Live/LiveCapture.cs) reads one current shader-dimmed picture per capture. [FrameWindow.cs](Live/FrameWindow.cs) keeps a fixed number of those pictures and computes the two moving averages in C#. The original center and the blend now come from the same history. A longer pulse lookahead can delay the center without widening the blend.
+
+With both adaptive blending and pulse correction active, FFmpeg sends two pictures per capture, down from three. The second is the raw sample for the detector. With adaptive blending alone, it sends one picture, down from two. This reduces pipe traffic and moves averaging and history storage into the application. High resolutions and long delays can still use substantial memory.
 
 [AdaptiveBlend.cs](Live/AdaptiveBlend.cs) compares each pixel with its previous center sample and with the full blend. Repeated small changes in the same direction gradually restore up to half the difference from the full blend. Stillness and reversals reduce this effect. A single rise and fall from rest cannot activate it. The strongest channel controls all three so they move together.
 
@@ -78,7 +80,7 @@ The experimental detail limit tapers from half to zero between 6% and 16% of the
 
 ### Follow scrolling
 
-Press **S**, enable **Adaptive blending**, check **Follow scrolling** and choose **Apply and save**. This option starts off. Compare the same slowly scrolling page with only **Follow scrolling** changed. The mirror can show faster contrast changes in tracked areas, even with grid damping enabled.
+Press **S**, enable **Adaptive blending**, check **Follow scrolling** and choose **Apply and save**. New profiles start with both options on. Compare the same slowly scrolling page with only **Follow scrolling** changed. The mirror can show faster contrast changes in tracked areas, even with grid damping enabled.
 
 Increasing **Smoothing radius** mixes more positions of moving letters. At 30 fps, an 80 ms radius uses two earlier frames, the center and two later frames. Increasing **Pulse lookahead** leaves that five-frame blend intact.
 
@@ -115,15 +117,15 @@ The detector counts samples at the target FPS, as the live blend does. If captur
 
 ### Pulse correction
 
-Press **S**, set **Pulse lookahead** to a nonzero duration, check **Pulse correction** and choose **Apply and save**. The option starts off and works with or without adaptive grid damping. Turning lookahead off disables the correction and keeps your preference. **P** remains an independent diagnostic.
+Press **S**, set **Pulse lookahead** to a nonzero duration, check **Pulse correction** and choose **Apply and save**. The option starts enabled on new profiles and works with or without adaptive grid damping. Turning lookahead off disables the correction and keeps your preference. **P** remains an independent diagnostic.
 
-[LiveCapture.cs](Live/LiveCapture.cs) pairs the latest unblended sample with the filtered picture from one capture. While the blend fills, [PulseCorrection.cs](Live/PulseCorrection.cs) collects the first measurements and skips exactly the pictures FFmpeg would normally trim. The two paths share one delay. This mode sends one additional raw frame through the pipe per sample and adds CPU work, which can lower the received frame rate.
+[PulseCorrection.cs](Live/PulseCorrection.cs) measures the newest raw sample on every capture, including while the picture history fills. Once the first delayed picture is ready, correction uses the pulse marks for its center. Both paths share the longer of the required waits. Sending the additional raw picture and measuring it can lower the received frame rate.
 
 Only a confirmed rise and return triggers a new correction. If the blend already includes that rise and the return is visible in the buffer, correction starts on the early part of the blend. The **P** map still marks the actual rise. Extra buffered samples never extend the allowed time between a rise and its return.
 
-In that 16 × 16 region, the filter passes half of each positive channel step, rounded down. With grid damping enabled, it limits that step to the original one-second grid rate before halving it, independently of the selected grid transition. Overlapping pulses extend the interval. As the blended picture falls, the output waits for it to catch up or follows it downward. A repeated byte level during the blend tail cannot start a second rise. Once the tail has passed, a sustained level can recover.
+In that 16 × 16 region, the filter passes half of each positive channel step, rounded down. With grid damping enabled, it limits that step to the original one-second grid rate before halving it, independently of the selected grid transition. Overlapping pulses extend the interval. As the blended picture falls, the output waits for it to catch up or follows it downward. A repeated byte level during the blend tail cannot start a second rise. After the tail, a pixel that has caught up in all three channels can follow new motion while its neighbors continue to recover.
 
-Rapid camera cuts can match the detector's rise and drop rule. This can briefly slow motion or shift color within a block. Longer lookahead gives the detector more time to see a return only up to the 350 ms search limit. The first picture has no earlier reference. A return outside the buffer cannot trigger early correction.
+Rapid camera cuts can match the detector's rise and drop rule. During fast motion, individual squares can retain older content after the surrounding picture has caught up. A region can remain in recovery while even one channel is still catching up, which also delays detail restoration there. This can outlast the nominal picture delay. Longer lookahead gives the detector more time to see a return only up to the 350 ms search limit. The first picture has no earlier reference. A return outside the buffer cannot trigger early correction.
 
 ### Change map
 
@@ -170,7 +172,7 @@ The filter changes how quickly a pixel approaches its own target. Stationary pix
 
 ### Bézier feathering
 
-With **Adaptive grid damping** on and **Feather width** set to 1–4 px, check **Bézier feathering** and choose **Apply and save**. Uncheck just that box to compare with smoothstep alone. The option starts off and stays inactive whenever the width slider is disabled or set to **Off**.
+With **Adaptive grid damping** on and **Feather width** set to 1–4 px, check **Bézier feathering** and choose **Apply and save**. Uncheck just that box to compare with smoothstep alone. The option starts enabled on new profiles and stays inactive whenever the width slider is disabled or set to **Off**.
 
 [ContourFeather.cs](Live/ContourFeather.cs) compares the incoming picture with the last displayed picture. It traces cells where at least one channel still needs more than a single allowed step. It uses the same straight segments and Bézier turns as **B**, with a smoothstep falloff across the selected width. Where contours overlap, the strongest limit wins. The filter keeps any stronger limit already set by the grid.
 
@@ -194,33 +196,33 @@ At each junction, marching squares checks which of the four adjacent cells are a
 
 ### Live settings
 
-Press **S** or right-click the mirror. Adjust the sliders, then choose **Apply and save**. The app saves the values in `%USERPROFILE%\.config\epigone\live.json` and restarts the live buffer once if the values changed. Closing the settings window discards unapplied changes. To restore the original damping, click **Defaults** and then **Apply and save**. These settings affect only live mode.
+Press **S** or right-click the mirror. Adjust the sliders, then choose **Apply and save**. The app saves the values in `%USERPROFILE%\.config\epigone\live.json` and restarts the live buffer once if the values changed. Closing the settings window discards unapplied changes. Existing profiles keep their saved values. To use the current preset, click **Defaults** and then **Apply and save**. These settings affect only live mode.
 
 | Control | Default | Effect |
 | --- | --- | --- |
-| Brightness | 22% | Amount of encoded luma retained |
-| Color | 6% | Caps color at the brightness setting. The gray part of the track shows the unavailable range. |
-| Smoothing radius | 480 ms per side | Blends equal amounts of past and future around the center |
-| Pulse lookahead | 480 ms | Buffers future samples for pulse correction and the pulse map |
-| Adaptive blending | Off | Restores some detail during sustained small changes while retaining the original lookahead |
-| Follow scrolling | Off | Restores more contrast on matching strokes during horizontal or vertical scrolling. Requires adaptive blending. |
-| Pulse correction | Off | Slows rising channels in regions with a matching drop inside the lookahead window |
-| Processing resolution | 960 px max | Limits the longer side before filtering. Native processes every captured pixel. |
-| Target FPS | 25 fps | Requests 10–60 desktop captures per second. Higher values increase work and buffer memory. |
-| Adaptive grid damping | Off | Limits changes separately in each tile of the filtered picture |
-| Grid transition | 1,000 ms | Time for the grid to cross the full channel range, adjustable from 100 to 1,000 ms in 50 ms steps |
-| Feather width | Off | Tapers stronger damping into adjacent tiles over 1–4 processing pixels |
-| Bézier feathering | Off | Extends damping along curved boundaries using the selected feather width |
+| Brightness | 50% | Amount of encoded luma retained |
+| Color | 40% | Caps color at the brightness setting. The gray part of the track shows the unavailable range. |
+| Smoothing radius | 40 ms per side | Blends equal amounts of past and future around the center |
+| Pulse lookahead | 280 ms | Buffers future samples for pulse correction and the pulse map |
+| Adaptive blending | On | Restores some detail during sustained small changes while retaining the original lookahead |
+| Follow scrolling | On | Restores more contrast on matching strokes during horizontal or vertical scrolling. Requires adaptive blending. |
+| Pulse correction | On | Slows rising channels in regions with a matching drop inside the lookahead window |
+| Processing resolution | 1920 px max | Limits the longer side before filtering. Native processes every captured pixel. |
+| Target FPS | 24 fps | Requests 10–60 desktop captures per second. Higher values increase work and buffer memory. |
+| Adaptive grid damping | On | Limits changes separately in each tile of the filtered picture |
+| Grid transition | 150 ms | Time for the grid to cross the full channel range, adjustable from 100 to 1,000 ms in 50 ms steps |
+| Feather width | 2 px | Tapers stronger damping into adjacent tiles over 1–4 processing pixels |
+| Bézier feathering | On | Extends damping along curved boundaries using the selected feather width |
 
 The settings window shows the proposed processing dimensions and the rate of frames reaching the window. Target FPS sets the requested capture rate. The actual rate depends on capture, filtering and drawing. For normal use, run `dotnet run -c Release --project EpiGone.VideoLab -- --live` from the repository root to enable compiler optimizations. If the rate stays below your target, try a lower processing resolution. The image may look softer. The selected desktop area stays the same.
 
-**Smoothing radius** and **Pulse lookahead** each run from Off to 1,000 ms in 40 ms steps. Older profiles retain their saved durations. The old history value now sets both sides of the blend, so pictures can change for previously unequal durations. Profiles with only a radius use that value for both sliders. The obsolete foreground-window preference is ignored. Existing profiles start with the one-second grid transition.
+**Smoothing radius** and **Pulse lookahead** each run from Off to 1,000 ms in 40 ms steps. Older profiles retain their saved durations. The old history value now sets both sides of the blend, so pictures can change for previously unequal durations. Profiles with only a radius use that value for both sliders. The obsolete foreground-window preference is ignored. Profiles without a grid transition keep the older one-second setting.
 
-The **red range** marks lookahead below the existing 480 ms preset. Shorter windows can leave the detector with too few samples to confirm a return. You can save any value in that range. The recommendation is a tuning reference and does not establish viewing safety.
+The **red range** marks lookahead below the 280 ms live preset. At 24 fps, even the default covers only seven future frames. A return later in the 350 ms search interval can still be missed. You can save any value in that range. The recommendation is a tuning reference and does not establish viewing safety.
 
 [LiveSettings.cs](Live/LiveSettings.cs) rounds each duration to whole frames at the target rate, with a minimum of one for a nonzero duration. At 25 fps, 480 ms means 12 frames. At 60 fps, 40 ms rounds to 2 frames, about 33 ms. The displayed picture delay excludes capture overhead, processing, display time and the time it takes the grid to settle. If capture slows down, the same number of frames spans more time.
 
-[FFmpeg.cs](FFmpeg.cs) applies two moving averages of length `radius + 1`. The center gets the greatest weight. [LiveCapture.cs](Live/LiveCapture.cs) delays this blend only by the additional frames needed for detection. At 25 fps with an 80 ms radius and 480 ms pulse lookahead, enabling pulse correction delays the picture by 12 frames total and keeps the blend at five frames. With correction off, the same blend needs two frames of delay. **M** and **Q** bypass both operations. **P** uses only pulse lookahead.
+Fixed blending uses [FFmpeg.cs](FFmpeg.cs). Adaptive blending uses [FrameWindow.cs](Live/FrameWindow.cs). Both apply two moving averages of length `radius + 1`, rounding each pass to bytes. The center gets the greatest weight. At 25 fps with an 80 ms radius and 480 ms pulse lookahead, enabling pulse correction delays the picture by 12 frames total and keeps the blend at five frames. With correction off, the same blend needs two frames of delay. **M** and **Q** bypass both operations. **P** uses only pulse lookahead.
 
 To check the live path on an interactive Windows desktop, run `dotnet run --file tests/LiveChecks.cs` from the repository root. It uses synthetic frames, controlled windows and a temporary settings file to check capture exclusion, damping, feathered edges and corners, native and scaled alignment, diagnostic views, sliders, frame reporting, persistence, reset and shutdown.
 

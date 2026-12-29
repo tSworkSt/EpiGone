@@ -1,3 +1,5 @@
+using System.Runtime.Intrinsics;
+
 // One instance per live capture. The shader and frame blend have already run.
 sealed class AdaptiveDamping
 {
@@ -76,6 +78,10 @@ sealed class AdaptiveDamping
     internal static int PeakDifference(ReadOnlySpan<byte> target, ReadOnlySpan<byte> displayed, int width, Rectangle tile)
     {
         // Compare with the last output, including any distance left from a previous step.
+        int bytes = tile.Width * 3;
+        if (Vector128.IsHardwareAccelerated && bytes >= Vector128<byte>.Count)
+            return VectorPeak(target, displayed, width, tile);
+
         int peak = 0;
         for (int y = tile.Top; y < tile.Bottom; y++)
         {
@@ -85,6 +91,34 @@ sealed class AdaptiveDamping
                 peak = Math.Max(peak, Math.Abs(target[p] - displayed[p]));
         }
         return peak;
+    }
+
+    private static int VectorPeak(ReadOnlySpan<byte> target, ReadOnlySpan<byte> displayed, int width, Rectangle tile)
+    {
+        int bytes = tile.Width * 3;
+        int lanes = Vector128<byte>.Count;
+        Vector128<byte> peaks = Vector128<byte>.Zero;
+        for (int y = tile.Top; y < tile.Bottom; y++)
+        {
+            int start = (y * width + tile.Left) * 3;
+            ReadOnlySpan<byte> row = target.Slice(start, bytes);
+            ReadOnlySpan<byte> prior = displayed.Slice(start, bytes);
+            for (int x = 0; x < bytes; x += lanes)
+            {
+                // Overlap the last group to stay inside the row. Repeats cannot change a maximum.
+                int offset = Math.Min(x, bytes - lanes);
+                Vector128<byte> a = Vector128.Create(row.Slice(offset));
+                Vector128<byte> b = Vector128.Create(prior.Slice(offset));
+                Vector128<byte> delta = Vector128.Max(a, b) - Vector128.Min(a, b);
+                peaks = Vector128.Max(peaks, delta);
+            }
+        }
+
+        // Reduce eight byte lanes within each 64-bit half, then compare the two winners.
+        peaks = Vector128.Max(peaks, (peaks.AsUInt64() >> 8).AsByte());
+        peaks = Vector128.Max(peaks, (peaks.AsUInt64() >> 16).AsByte());
+        peaks = Vector128.Max(peaks, (peaks.AsUInt64() >> 32).AsByte());
+        return Math.Max(peaks[0], peaks[8]);
     }
 
     private void Advance(ReadOnlySpan<byte> target, Rectangle tile, int peak)

@@ -7,6 +7,10 @@ sealed class PulseMap
     public const int Cell = 16;
     public const int MaxPulseMs = 350;
     private const double Threshold = 0.15;
+    private static readonly ParallelOptions Workers = new()
+    {
+        MaxDegreeOfParallelism = Math.Min(6, Environment.ProcessorCount)
+    };
     private readonly Size size;
     private readonly double[] linear = new double[256];
     private readonly double[][] window;
@@ -17,15 +21,17 @@ sealed class PulseMap
     private int next, filled;
 
     public int RegionCount => marks.Length;
+    public int Columns { get; }
+    public int Rows { get; }
     // Number of frames from the rise up to, but excluding, its qualifying drop.
     public ReadOnlySpan<int> PulseFrames => pulseFrames;
 
     public PulseMap(Size size, int targetFps, int lookaheadFrames, int? delayFrames = null)
     {
         this.size = size;
-        int columns = (size.Width + Cell - 1) / Cell;
-        int rows = (size.Height + Cell - 1) / Cell;
-        marks = new PulseMark[columns * rows];
+        Columns = (size.Width + Cell - 1) / Cell;
+        Rows = (size.Height + Cell - 1) / Cell;
+        marks = new PulseMark[Columns * Rows];
         pulseFrames = new int[marks.Length];
         for (int i = 0; i < linear.Length; i++)
             linear[i] = Brightness.ToLinear((byte)i);
@@ -44,12 +50,14 @@ sealed class PulseMap
     }
 
     // The returned marks belong to the delayed frame and are reused on the next call.
-    public ReadOnlySpan<PulseMark> Measure(ReadOnlySpan<byte> bgr)
+    public ReadOnlySpan<PulseMark> Measure(ReadOnlyMemory<byte> bgr)
     {
         if (bgr.Length != size.Width * size.Height * 3)
             throw new ArgumentException("Expected one complete BGR frame.", nameof(bgr));
 
-        MeasureRegions(bgr, window[next]);
+        // Each worker reads its own span. Finish every row before advancing the ring.
+        double[] levels = window[next];
+        ForEachRow(row => MeasureRow(bgr.Span, levels, row));
         next = (next + 1) % window.Length;
         if (filled < window.Length)
             filled++;
@@ -108,10 +116,22 @@ sealed class PulseMap
         return 0;
     }
 
-    private void MeasureRegions(ReadOnlySpan<byte> bgr, double[] levels)
+    // Both measurement and correction own whole cell rows, including clipped edges.
+    internal void ForEachRow(Action<int> work)
     {
-        int region = 0;
-        for (int top = 0; top < size.Height; top += Cell)
+        if (Rows < 2 || RegionCount < 1024 || Workers.MaxDegreeOfParallelism == 1)
+        {
+            for (int row = 0; row < Rows; row++)
+                work(row);
+            return;
+        }
+        Parallel.For(0, Rows, Workers, work);
+    }
+
+    private void MeasureRow(ReadOnlySpan<byte> bgr, double[] levels, int row)
+    {
+        int top = row * Cell;
+        int region = row * Columns;
         for (int left = 0; left < size.Width; left += Cell)
         {
             int width = Math.Min(Cell, size.Width - left);

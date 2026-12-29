@@ -21,10 +21,12 @@
 #:include ../EpiGone.VideoLab/Live/PulseCorrection.cs
 #:include ../EpiGone.VideoLab/Live/CorrectionMaskView.cs
 #:include ../EpiGone.VideoLab/Live/MaskContours.cs
+#:include ../EpiGone.VideoLab/Live/FrameWindow.cs
 #:include ../EpiGone.VideoLab/Live/LiveCapture.cs
 #:include ../EpiGone.VideoLab/Live/LiveMirror.cs
 #:include ../EpiGone.VideoLab/Live/LiveMirror.ClickThrough.cs
 #:include ../EpiGone.VideoLab/Live/LiveMirror.Failures.cs
+#:include ../EpiGone.VideoLab/Live/LiveShortcuts.cs
 #:include ../EpiGone.VideoLab/Live/LiveSettings.cs
 #:include ../EpiGone.VideoLab/Live/LiveSettingsForm.cs
 #:include ../EpiGone.VideoLab/Live/RangeTrackBar.cs
@@ -58,9 +60,12 @@ static class LiveChecks
         CheckChanges();
         CheckPulses();
         CheckPulseCorrection();
+        CheckLocalRecovery();
         CheckAdaptiveBlend();
+        CheckFrameWindow();
         CheckScrolling();
         CheckGrid();
+        CheckPeakDifference();
         CheckDamping();
         CheckFeather();
         CheckBezierFeather();
@@ -87,9 +92,29 @@ static class LiveChecks
         // Never read or overwrite the user's own settings during a test.
         string settingsPath = Path.Combine(Path.GetTempPath(), $"epigone-live-{Guid.NewGuid():N}.json");
         string failurePath = Path.ChangeExtension(settingsPath, "failure.log");
+        LiveSettings expectedDefaults = new()
+        {
+            Brightness = 50, Color = 40, TargetFps = 24, MaxEdge = 1920,
+            SmoothingSteps = 1, LookaheadSteps = 7, AdaptiveBlending = true,
+            FollowScrolling = true, PulseCorrection = true, AdaptiveDamping = true,
+            TransitionMs = 150, FeatherPixels = 2, BezierFeather = true
+        };
+        LiveSettings fresh = LiveSettings.Load(settingsPath);
+        if (fresh != expectedDefaults || fresh.SmoothingFrames() != 1 || fresh.LookaheadFrames() != 7 ||
+            fresh.NominalDelayMs() != 292 || fresh.ProcessingSize(new Size(1600, 2560)) != new Size(1200, 1920))
+            throw new InvalidDataException("A fresh profile did not load the 24 fps live preset.");
+
+        // The alignment and disabled-filter checks below use the original 22% profile.
+        // Load it as legacy JSON, then remove the fixture to detect unexpected writes.
+        File.WriteAllText(settingsPath, "{}");
         using LiveMirror mirror = new(settingsPath) { StartPosition = FormStartPosition.Manual, Location = new Point(80, 72) };
+        File.Delete(settingsPath);
         using Bitmap sample = new(960, 400);
-        void Key(Keys key) => SendMessage(mirror.Handle, 0x0101 /* WM_KEYUP */, (int)key, 0);
+        void Key(Keys key)
+        {
+            SendMessage(mirror.Handle, 0x0100 /* WM_KEYDOWN */, (int)key, 0);
+            SendMessage(mirror.Handle, 0x0101 /* WM_KEYUP */, (int)key, 0);
+        }
         void ReadWindow() => mirror.DrawToBitmap(sample, new Rectangle(Point.Empty, mirror.Size));
         int Level(int screenX, int screenY) => sample.GetPixel(screenX - mirror.Left, screenY - mirror.Top).R;
 
@@ -107,6 +132,11 @@ static class LiveChecks
         {
             try
             {
+                // Simulate releases delivered when a system overlay returns focus.
+                SendMessage(mirror.Handle, 0x0101, (int)Keys.S, 0);
+                SendMessage(mirror.Handle, 0x0101, (int)Keys.Escape, 0);
+                if (mirror.IsDisposed || mirror.OwnedForms.Length != 0)
+                    throw new InvalidDataException("A stray key release opened settings or closed the mirror.");
                 mirror.ClientSize = new Size(285, 151);
                 await Task.Delay(200);
                 Key(Keys.T);
@@ -201,7 +231,7 @@ static class LiveChecks
                 await WaitForBoundary();
                 Color before = sample.GetPixel(544 - mirror.Left, 160 - mirror.Top);
                 if (before.R <= before.B)
-                    throw new InvalidDataException("Expected a muted tint at the default settings.");
+                    throw new InvalidDataException("Expected a muted tint in the legacy profile.");
 
                 Key(Keys.C);
                 await WaitFor(() => mirror.Text.Contains("Damping off") && Level(360, 150) == 0 &&
@@ -236,16 +266,16 @@ static class LiveChecks
                 if (scrolling.Checked || scrolling.Enabled)
                     throw new InvalidDataException("Scroll tracking must start off and require adaptive blending.");
                 if (blending.Checked || !blending.Enabled)
-                    throw new InvalidDataException("Adaptive blending should be opt-in.");
+                    throw new InvalidDataException("Legacy profiles must keep adaptive blending off.");
                 CheckBox pulses = (CheckBox)panel.Controls["PulseCorrection"]!;
                 if (pulses.Checked || !pulses.Enabled)
-                    throw new InvalidDataException("Pulse correction should be opt-in at the default lookahead.");
+                    throw new InvalidDataException("Legacy profiles must keep pulse correction off.");
                 Label hint = (Label)panel.Controls["LookaheadHint"]!;
-                lookahead.Value = LiveSettings.RecommendedLookaheadSteps - 1;
-                if (!hint.Text.Contains("Short lookahead") || history.Value != FFmpeg.StrictRadius)
+                lookahead.Value = 6; // 240 ms
+                if (!hint.Text.Contains("Short lookahead") || !hint.Text.Contains("280 ms") || history.Value != FFmpeg.StrictRadius)
                     throw new InvalidDataException("A short lookahead should warn without changing history.");
-                lookahead.Value++;
-                if (hint.Text.Contains("Short lookahead"))
+                lookahead.Value = 7; // 280 ms
+                if (hint.Text.Contains("Short lookahead") || !hint.Text.Contains("280 ms"))
                     throw new InvalidDataException("The warning should clear at the recommended duration.");
                 history.Value = 0;
                 if (lookahead.Value != LiveSettings.RecommendedLookaheadSteps)
@@ -431,8 +461,12 @@ static class LiveChecks
                 return;
             using LiveMirror reopened = new(settingsPath) { StartPosition = FormStartPosition.Manual, Location = new Point(80, 72) };
             reopened.Show();
+            SendMessage(reopened.Handle, 0x0100, (int)Keys.S, 0);
             SendMessage(reopened.Handle, 0x0101, (int)Keys.S, 0);
             LiveSettingsForm panel = reopened.OwnedForms.OfType<LiveSettingsForm>().Single();
+            SendMessage(panel.Handle, 0x0101, (int)Keys.Escape, 0);
+            if (panel.IsDisposed)
+                throw new InvalidDataException("A stray Escape release closed the settings window.");
             if (((TrackBar)panel.Controls["Brightness"]!).Value != 40 ||
                 ((TrackBar)panel.Controls["Pulse lookahead"]!).Value != 3 ||
                 !((CheckBox)panel.Controls["AdaptiveBlending"]!).Checked ||
@@ -448,11 +482,11 @@ static class LiveChecks
                 throw new InvalidDataException("A fresh mirror lost the saved settings.");
             ((Button)panel.Controls["Defaults"]!).PerformClick();
             ((Button)panel.Controls["Apply and save"]!).PerformClick();
-            if (LiveSettings.Load(settingsPath) != new LiveSettings())
-                throw new InvalidDataException("Defaults did not restore the strict preset.");
+            if (LiveSettings.Load(settingsPath) != expectedDefaults)
+                throw new InvalidDataException("Defaults did not restore the current live preset.");
             reopened.Close();
             File.WriteAllText(settingsPath, "{\"Brightness\":-1}");
-            if (LiveSettings.Load(settingsPath) != new LiveSettings())
+            if (LiveSettings.Load(settingsPath) != expectedDefaults)
                 throw new InvalidDataException("An invalid setting should fall back to defaults.");
             if (new LiveSettings().ProcessingSize(new Size(1600, 2560)) != new Size(600, 960) ||
                 new LiveSettings { MaxEdge = 0 }.ProcessingSize(new Size(2560, 1600)) != new Size(2560, 1600))
@@ -553,6 +587,85 @@ static class LiveChecks
             throw new InvalidDataException("Detail returned abruptly after a pulse.");
     }
 
+    private static void CheckLocalRecovery()
+    {
+        LiveSettings settings = new() { TargetFps = 25, Brightness = 40, AdaptiveDamping = true,
+            PulseCorrection = true, SmoothingSteps = 1, LookaheadSteps = 1 };
+        PulseCorrection pulse = new(new Size(3, 1), settings);
+        byte[] dark = new byte[9], high = new byte[9];
+        Array.Fill(high, (byte)255);
+        pulse.Observe(dark);
+        pulse.Observe(high);
+        pulse.Apply(dark);
+
+        // All three pixels share a cell. Only the first has a suppressed channel.
+        pulse.Observe(dark);
+        byte[] first = pulse.Apply([60, 0, 0, 0, 0, 0, 0, 0, 0]);
+        if (first[0] != 2)
+            throw new InvalidDataException("A confirmed pulse lost its rise limit.");
+        pulse.Observe(dark);
+        byte[] tail = pulse.Apply([60, 0, 0, 0, 0, 0, 20, 20, 20]);
+        if (tail[0] != 2 || tail[6] != 4)
+            throw new InvalidDataException("A new rise bypassed the falling blend tail.");
+
+        pulse.Observe(high);
+        byte[] motion = pulse.Apply([60, 24, 24, 30, 30, 30, 0, 0, 0]);
+        if (!motion.AsSpan().SequenceEqual(new byte[] { 6, 4, 4, 30, 30, 30, 0, 0, 0 }))
+            throw new InvalidDataException("Recovery must keep a lagging pixel together and release its neighbor.");
+        pulse.Observe(dark);
+        byte[] repeat = pulse.Apply([80, 44, 44, 80, 80, 80, 80, 80, 80]);
+        if (repeat[0] != 8 || repeat[3] != 32 || repeat[6] != 2)
+            throw new InvalidDataException("A second pulse must immediately cover the entire cell again.");
+    }
+
+    private static void CheckFrameWindow()
+    {
+        // Independent reference. Recompute both averages from scratch, repeating
+        // the first sample on the left. Include ties, maximum radius and ring wraps.
+        foreach ((int radius, int delay) in new[] { (1, 1), (2, 5), (5, 17), (12, 12), (60, 60) })
+        {
+            // Exercise full vector groups and a clipped tail, plus a scalar-only case.
+            int bytes = radius == 1 ? 9 : 99;
+            FrameWindow window = new(bytes, radius, delay);
+            byte[] full = new byte[bytes];
+            int count = 3 * (delay + 1);
+            byte[][] source = new byte[count][], middle = new byte[count][];
+            Random random = new(54);
+
+            byte Mean(byte[][] input, int last, int p)
+            {
+                int sum = 0;
+                for (int k = 0; k <= radius; k++)
+                    sum += input[Math.Max(0, last - k)][p];
+                return (byte)Math.Round(sum / (radius + 1.0), MidpointRounding.AwayFromZero);
+            }
+
+            for (int n = 0; n < count; n++)
+            {
+                source[n] = new byte[bytes];
+                random.NextBytes(source[n]);
+                source[n][0] = 255;
+                source[n][1] = (byte)(n % 2);
+                middle[n] = new byte[bytes];
+                for (int p = 0; p < bytes; p++)
+                    middle[n][p] = Mean(source, n, p);
+
+                source[n].CopyTo(window.Input, 0);
+                byte[]? center = window.Advance(full);
+                if ((center != null) != (n >= delay))
+                    throw new InvalidDataException("Adaptive window started on the wrong capture.");
+                if (center == null)
+                    continue;
+                if (!center.AsSpan().SequenceEqual(source[n - delay]))
+                    throw new InvalidDataException("The center picture is out of sync.");
+                for (int p = 0; p < bytes; p++)
+                    if (full[p] != Mean(middle, n - delay + radius, p))
+                        throw new InvalidDataException($"Blend mismatch at radius {radius}, capture {n}.");
+                Array.Fill(center, (byte)239); // AdaptiveBlend is allowed to reuse this slot.
+            }
+        }
+    }
+
     private static void CheckLiveTiming()
     {
         Size size = new(1, 1);
@@ -561,17 +674,25 @@ static class LiveChecks
         string Graph(LiveSettings profile) => LiveCapture.Filter(size, size, profile, rawDiagnostic: false);
 
         string graph = Graph(settings);
-        if (settings.PictureDelayFrames() != 5 || !graph.Contains("tmix=frames=3,tmix=frames=3,tpad=start=3:") ||
-            !graph.Contains("[detail]tpad=start=5:") || graph.Contains("trim="))
-            throw new InvalidDataException("A longer detector window must delay both pictures without widening the blend.");
+        if (settings.PictureDelayFrames() != 5 || !graph.Contains("libplacebo=") ||
+            !graph.EndsWith("[picture][sample]vstack=inputs=2:shortest=1") ||
+            graph.Contains("tmix=") || graph.Contains("tpad=") || graph.Contains("trim="))
+            throw new InvalidDataException("Adaptive capture must send only the newest shaded and raw pictures.");
+        string diagnostic = LiveCapture.Filter(size, size, settings, rawDiagnostic: true);
+        if (diagnostic.Contains("libplacebo=") || diagnostic.Contains("vstack=") || !diagnostic.EndsWith("format=bgr24"))
+            throw new InvalidDataException("Raw maps should receive a single unfiltered picture.");
         LiveSettings noBlend = settings with { SmoothingSteps = 0 };
         if (noBlend.UsesAdaptiveBlending() || Graph(noBlend).Contains("tmix=") ||
             !Graph(noBlend).Contains("tpad=start=5:") || noBlend.PictureDelayFrames() != 5)
             throw new InvalidDataException("Detection must work without averaging or sending a second picture.");
         LiveSettings noPulse = settings with { PulseCorrection = false };
-        if (noPulse.PictureDelayFrames() != 2 || !Graph(noPulse).EndsWith("trim=start_frame=2") ||
+        if (noPulse.PictureDelayFrames() != 2 || !Graph(noPulse).EndsWith("dithering=none,format=bgr24") ||
             Graph(noPulse) != Graph(noPulse with { LookaheadSteps = 20 }))
             throw new InvalidDataException("The diagnostic lookahead changed the normal picture.");
+        LiveSettings fixedBlend = settings with { AdaptiveBlending = false };
+        if (!Graph(fixedBlend).Contains("tpad=start=3:start_mode=clone,setpts=N,tmix=frames=3,tmix=frames=3[picture]") ||
+            !Graph(fixedBlend with { PulseCorrection = false }).EndsWith("tmix=frames=3,tmix=frames=3,trim=start_frame=2"))
+            throw new InvalidDataException("Fixed blending must keep its original FFmpeg alignment.");
 
         // Smoothing longer than detection. The first rise returns too late for a one-frame search.
         LiveSettings shortSearch = settings with { LookaheadSteps = 1 };
@@ -679,6 +800,32 @@ static class LiveChecks
             }
             if (reference.Any(value => value != 40))
                 throw new InvalidDataException("Scroll tracking changed the grid's internal picture.");
+        }
+    }
+
+    private static void CheckPeakDifference()
+    {
+        const int stride = 69;
+        byte[] left = new byte[3 * stride * 3];
+        byte[] right = new byte[left.Length];
+        // Full and clipped rows, including widths just below and above 16 packed bytes.
+        foreach (int width in new[] { 1, 5, 6, 8, 16, 64 })
+        {
+            Rectangle tile = new(stride - width, 1, width, 2);
+            Array.Clear(left);
+            Array.Clear(right);
+            right[(tile.Top * stride + tile.Left) * 3 - 1] = 255;
+            if (AdaptiveDamping.PeakDifference(left, right, stride, tile) != 0)
+                throw new InvalidDataException("The peak scan included a neighboring tile.");
+            for (int i = 0; i < width * 3; i++)
+            {
+                int p = left.Length - 1 - i;
+                left[p] = (byte)(100 + i % 156);
+                if (AdaptiveDamping.PeakDifference(left, right, stride, tile) != left[p] ||
+                    AdaptiveDamping.PeakDifference(right, left, stride, tile) != left[p])
+                    throw new InvalidDataException("A packed BGR channel was lost or subtracted in the wrong order.");
+                left[p] = 0;
+            }
         }
     }
 
@@ -985,6 +1132,25 @@ static class LiveChecks
         picture[0] = 10;
         if (!effect.Apply(picture).AsSpan().SequenceEqual(picture))
             throw new InvalidDataException("The correction remained after the return.");
+
+        // Reuse a quiet input buffer before a new pulse in the clipped bottom-right cell.
+        Size large = new(641, 481);
+        PulseCorrection corner = new(large, settings with { SmoothingSteps = 0, LookaheadSteps = 1 });
+        byte[] quiet = new byte[large.Width * large.Height * 3];
+        byte[] flash = new byte[quiet.Length];
+        flash.AsSpan(flash.Length - 3).Fill(255);
+        byte[] filtered = new byte[quiet.Length];
+        corner.Observe(quiet);
+        corner.Observe(quiet);
+        corner.Apply(filtered);
+        corner.Observe(flash);
+        Array.Fill(filtered, (byte)16);
+        corner.Apply(filtered);
+        corner.Observe(quiet);
+        Array.Fill(filtered, (byte)48);
+        byte[] corrected = corner.Apply(filtered);
+        if (corrected[^1] != 32 || corrected[^4] != 48 || corrected[0] != 48 || filtered[^1] != 48)
+            throw new InvalidDataException("The first pulse after a quiet period lost the previous display or crossed a row.");
     }
 
     private static void CheckChanges()

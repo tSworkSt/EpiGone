@@ -1,0 +1,25 @@
+EpiGone Live | Anonymous reviews
+================================
+
+First alpha | Written review
+
+thank you for the program. the UI is a little confusing, but the
+algorythm works perfectly for an alpha version: flashes turn out as
+a gray slideshow, which helps me a lot. althought, it turns
+everything into that slideshow for now (not just the flashes), but
+the whole area where the program is applied. and different
+settings don't show any significant changes.
+
+Preview 5.5 | Hands-on feedback
+
+The less the target FPS the better. The movement is consistently recognizable, even though it is very square artifacted xdddd There is also a slight flash when alt+tabbing with it in fullscreen, as the app is not over the top for a split frame
+
+There is also
+
+Win + Shift + S to make a screenshot closes the app too
+
+so far so good.
+
+Current preview | Written review
+
+The written review is not yet ready.

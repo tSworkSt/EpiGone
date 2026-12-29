@@ -1,0 +1,59 @@
+EpiGone Live  |  Experimental Windows x64 preview
+
+Read before starting
+
+The mirror can miss flashes or introduce new changes in brightness or color.
+It cannot establish that content is safe to watch. Start on a still desktop.
+Only the area inside the window is filtered. Moving, minimizing, stopping or
+closing it can expose the original desktop. Stop playback first.
+Audio is unchanged and can lead the delayed picture.
+Fullscreen Alt+Tab can briefly expose the desktop. Win+Shift+S has been
+reported to close the mirror. Pause playback before switching or snipping.
+
+Setup
+
+Extract the ZIP and open EpiGone.Live.exe. This build is unsigned.
+Use Windows 10 version 2004 or later, one SDR display and a Vulkan-capable
+graphics driver. The .NET runtime is included. FFmpeg is separate.
+
+The app can use an existing FFmpeg build with gdigrab, libplacebo and tmix.
+Set EPIGONE_FFMPEG to its absolute executable path or put that path alone
+in %USERPROFILE%\.config\epigone\ffmpeg.path before starting the app.
+Otherwise the app looks for its per-user copy, then offers to download
+a specific Windows build from GitHub (79 MiB). It checks the archive
+size and SHA-256 before extraction. No system PATH change is needed.
+
+Controls
+
+1. Position the stopped mirror. Space starts or stops capture.
+2. S or right-click opens settings. Apply and save restarts the filter.
+3. F11 toggles fullscreen. Esc closes the focused mirror.
+4. T allows clicks to reach the desktop. Read the status strip at the
+   lower left. Clicks take effect immediately even when the picture lags.
+5. Press Ctrl+Shift+F8 to regain control. If the strip shows Alt+Tab,
+   switch to EpiGone with Alt+Tab and press T. Confirm the strip says OFF.
+
+Performance and limitations
+
+New profiles start at 24 fps, 50% brightness, 40% color, a 40 ms smoothing
+radius and 280 ms pulse lookahead. Choose Defaults and then Apply and save
+to restore this preset. The red range below 280 ms is a tuning guide. At the
+default, some changes may fall outside the lookahead window.
+
+If the received frame rate is low, reduce Processing resolution.
+High resolutions and long histories need more memory. The picture delay
+is based on target FPS. A slower capture stretches that delay. Some
+regions may continue fading after the rest of the picture has changed.
+A second pulse can also interrupt recovery.
+
+This preview shares settings with other Live builds. The mirror saves no
+video. A failure report can contain settings, local paths and stack traces.
+Review the file before sharing it.
+
+  Settings     %USERPROFILE%\.config\epigone\live.json
+  Error log    %USERPROFILE%\.config\epigone\live.failure.log
+  FFmpeg       %LOCALAPPDATA%\EpiGone\Tools
+
+Runtime notices are in the Notices folder. The optional FFmpeg download
+includes its own license. Its build is available at
+https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/autobuild-2026-11-30-12-45

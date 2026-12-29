@@ -21,6 +21,11 @@ sealed class LiveSettingsForm : Form
         ShowInTaskbar = false;
         TopMost = true;
         KeyPreview = true;
+        LiveShortcuts.Bind(this, key =>
+        {
+            if (key is Keys.Escape or Keys.S)
+                Close();
+        });
         AutoScaleDimensions = new SizeF(96, 96);
         AutoScaleMode = AutoScaleMode.Dpi;
         ClientSize = new Size(360, 638);
@@ -87,7 +92,7 @@ sealed class LiveSettingsForm : Form
         feedback.Height = 42;
         feedback.ForeColor = Color.FromArgb(164, 183, 197);
         Button defaults = Command("Defaults", 18, 114, Color.FromArgb(51, 61, 72));
-        defaults.Click += (_, _) => SetValues(new LiveSettings());
+        defaults.Click += (_, _) => SetValues(LiveSettings.Defaults);
         Button save = Command("Apply and save", 182, 160, Color.FromArgb(34, 101, 100));
         save.Click += (_, _) => Save();
         AcceptButton = save;
@@ -265,12 +270,5 @@ sealed class LiveSettingsForm : Form
             feedback.Text = "Could not save settings. See the console for details.";
             Console.Error.WriteLine(error);
         }
-    }
-
-    protected override void OnKeyUp(KeyEventArgs e)
-    {
-        base.OnKeyUp(e);
-        if (e.KeyCode is Keys.Escape or Keys.S)
-            Close();
     }
 }

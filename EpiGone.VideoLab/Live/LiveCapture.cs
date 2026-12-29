@@ -23,33 +23,26 @@ static class LiveCapture
             .Replace("COLOR_PERCENT", settings.Color.ToString(CultureInfo.InvariantCulture));
         string hex = Convert.ToHexString(Encoding.UTF8.GetBytes(shader));
         bool pulses = settings.UsesPulseCorrection();
-        bool adaptive = settings.UsesAdaptiveBlending();
-        int radius = settings.SmoothingFrames();
-        int delay = settings.PictureDelayFrames();
-        // tmix already centers the picture on n - radius. Only queue the difference
-        // when the pulse detector needs a longer view into the future.
-        string blend = FFmpeg.CenteredBlend(radius, trimStart: false);
-        if (delay > radius)
-            blend += (radius == 0 ? "" : ",") + Delay(delay - radius);
-        // The picture is opaque. Drop the unused alpha channel before buffering and blending.
-        string shaderFilter = $"format=bgra,libplacebo=custom_shader_bin={hex}:dithering=none,format=bgr24";
         if (pulses)
             input += "split[fx][raw];[fx]";
 
-        if (adaptive)
+        string picture = input + $"format=bgra,libplacebo=custom_shader_bin={hex}:dithering=none,format=bgr24";
+        if (!settings.UsesAdaptiveBlending())
         {
-            // Both picture branches refer to n - delay. The detector still gets sample n.
-            string pair = input + shaderFilter + $",split[long][detail];[long]{blend}[picture];" +
-                $"[detail]{Delay(delay)}[center];";
-            if (pulses)
-                return pair + "[raw]format=bgr24[sample];[picture][center][sample]vstack=inputs=3:shortest=1";
-            return pair + $"[picture][center]vstack=inputs=2:shortest=1,trim=start_frame={delay}";
+            // A single finished picture is enough here. Leave its history in FFmpeg.
+            int radius = settings.SmoothingFrames();
+            int delay = settings.PictureDelayFrames();
+            if (delay > radius)
+                picture += "," + Delay(delay - radius);
+            if (radius > 0)
+                picture += "," + FFmpeg.CenteredBlend(radius, trimStart: !pulses);
         }
 
-        string picture = input + shaderFilter + (blend.Length == 0 ? "" : "," + blend);
-        if (pulses)
-            return picture + "[picture];[raw]format=bgr24[sample];[picture][sample]vstack=inputs=2:shortest=1";
-        return delay == 0 ? picture : picture + $",trim=start_frame={delay}";
+        // Adaptive mode sends the current shaded frame. FrameWindow aligns it with
+        // the detector in C#. The detector always receives the newest raw sample.
+        return pulses
+            ? picture + "[picture];[raw]format=bgr24[sample];[picture][sample]vstack=inputs=2:shortest=1"
+            : picture;
     }
 
     private static string Delay(int frames) => $"tpad=start={frames}:start_mode=clone,setpts=N";
@@ -94,31 +87,35 @@ static class LiveCapture
         try
         {
             byte[] frame = new byte[checked(output.Width * output.Height * 3)];
-            byte[] center = blending == null ? [] : new byte[frame.Length];
+            FrameWindow? window = blending == null ? null
+                : new FrameWindow(frame.Length, settings.SmoothingFrames(), settings.PictureDelayFrames());
             byte[] raw = pulses == null ? [] : new byte[frame.Length];
             // Chroma never exceeds the luma gain, so white sets the ceiling. Allow for rounding.
             byte ceiling = (byte)Math.Min(255, 255 * settings.Brightness / 100 + 4);
             watchdog.CancelAfter(TimeSpan.FromSeconds(10));
             while (!stop.IsCancellationRequested)
             {
-                await capture.StandardOutput.BaseStream.ReadExactlyAsync(frame, stop);
-                if (blending != null)
-                    await capture.StandardOutput.BaseStream.ReadExactlyAsync(center, stop);
+                byte[] picture = window?.Input ?? frame;
+                await capture.StandardOutput.BaseStream.ReadExactlyAsync(picture, stop);
                 if (pulses != null)
                     await capture.StandardOutput.BaseStream.ReadExactlyAsync(raw, stop);
                 // Receiving a complete packet counts as progress even while lookahead fills.
                 watchdog.CancelAfter(TimeSpan.FromSeconds(3));
-                if (pulses != null && !pulses.Observe(raw))
-                    continue;
-                byte[] display = diagnostic == null ? frame : diagnostic(frame);
-                if (display.AsSpan().ContainsAnyExceptInRange((byte)0, ceiling) ||
-                    center.AsSpan().ContainsAnyExceptInRange((byte)0, ceiling))
+                // Check every shaded input before it enters the history, even during warmup.
+                // Raw diagnostic frames must first be mapped to their dim display palette.
+                byte[] display = diagnostic == null ? picture : diagnostic(picture);
+                if (display.AsSpan().ContainsAnyExceptInRange((byte)0, ceiling))
                     throw new InvalidDataException("A live frame exceeded the display limit.");
-                if (blending != null)
+
+                bool pulseReady = pulses?.Observe(raw) ?? true;
+                byte[]? center = window?.Advance(frame);
+                if (!pulseReady || (window != null && center == null))
+                    continue;
+                if (blending != null && center != null)
                     display = blending.Apply(frame, center, pulses);
                 if (damping != null)
                     display = damping.Apply(display);
-                if (blending != null)
+                if (blending != null && center != null)
                     display = blending.ApplyScrollDetail(display, center);
                 if (pulses != null)
                     display = pulses.Apply(display);
@@ -129,7 +126,7 @@ static class LiveCapture
                     mask ??= new CorrectionMaskView(output, settings.Brightness);
                     display = mask.Render(frame, display, view == LiveView.Contours);
                 }
-                await present(display); // Wait before reusing either buffer.
+                await present(display); // The next read can overwrite the displayed center.
             }
         }
         catch (EndOfStreamException) when (!stop.IsCancellationRequested)

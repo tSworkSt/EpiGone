@@ -72,6 +72,23 @@ sealed class AdaptiveBlend
 
     private void BlendRow(ReadOnlySpan<byte> full, Span<byte> center, int start, int end, bool held)
     {
+        int count = end - start;
+        Span<byte> current = center.Slice(start * 3, count * 3);
+        Span<byte> prior = previous.AsSpan(start * 3, current.Length);
+        Span<sbyte> counters = activity.AsSpan(start, count);
+        if (held)
+        {
+            // Still save the unmodified center for matching when the pulse ends.
+            current.CopyTo(prior);
+            counters.Clear();
+        }
+        if (held || (current.SequenceEqual(prior) && !counters.ContainsAnyExcept((sbyte)0)))
+        {
+            // A stationary center can already have a future pulse in the blend.
+            full.Slice(start * 3, current.Length).CopyTo(current);
+            return;
+        }
+
         for (int i = start; i < end; i++)
         {
             int p = i * 3;
@@ -87,16 +104,16 @@ sealed class AdaptiveBlend
                 previous[c] = center[c];
             }
 
-            int weight = DetailWeight(i, step, distance, held);
+            int weight = DetailWeight(i, step, distance);
             for (int c = p; c < p + 3; c++)
                 center[c] = (byte)(full[c] + (center[c] - full[c]) * weight / 256);
         }
     }
 
-    private int DetailWeight(int pixel, int step, int distance, bool held)
+    private int DetailWeight(int pixel, int step, int distance)
     {
         int maximum = limit[Math.Max(Math.Abs(step), distance)];
-        if (held || maximum == 0)
+        if (maximum == 0)
         {
             activity[pixel] = 0;
             return 0;

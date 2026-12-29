@@ -6,12 +6,23 @@ sealed record LiveSettings
     public const int MinFps = 10, MaxFps = 60;
     public const int StepMs = 40, MaxSteps = 25;
     public const int MinTransitionMs = 100, MaxTransitionMs = 1000, TransitionStepMs = 50;
-    public const int RecommendedLookaheadSteps = FFmpeg.StrictRadius;
+    public const int RecommendedLookaheadSteps = 7; // 280 ms, independent of the offline strict blend.
     public const int MaxFeather = AdaptiveGrid.MinSize / 2;
     public static readonly int[] Limits = [320, 480, 640, 800, 960, 1280, 1600, 1920, 2560, 0];
     public static readonly string DefaultPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "epigone", "live.json");
 
+    // New profiles and the Defaults button share one immutable live preset.
+    public static LiveSettings Defaults { get; } = new()
+    {
+        Brightness = 50, Color = 40, TargetFps = 24, MaxEdge = 1920,
+        SmoothingSteps = 1, LookaheadSteps = RecommendedLookaheadSteps,
+        AdaptiveBlending = true, FollowScrolling = true, PulseCorrection = true,
+        AdaptiveDamping = true, TransitionMs = 150, FeatherPixels = 2, BezierFeather = true
+    };
+
+    // JSON deserialization uses these values for fields absent from older profiles.
+    // Preserve their original behavior, including corrections that used to be opt-in.
     public int Brightness { get; init; } = 22;
     public int Color { get; init; } = 6;
     public int TargetFps { get; init; } = 25;
@@ -25,7 +36,7 @@ sealed record LiveSettings
     // Older files stored a 25 fps frame count. Each saved step still means 40 ms.
     [JsonPropertyName("Radius")]
     public int SmoothingSteps { get; init; } = FFmpeg.StrictRadius;
-    public int LookaheadSteps { get; init; } = RecommendedLookaheadSteps;
+    public int LookaheadSteps { get; init; } = FFmpeg.StrictRadius;
     public int MaxEdge { get; init; } = 960; // Zero preserves native resolution.
 
     public int SmoothingFrames() => Frames(SmoothingSteps);
@@ -77,7 +88,7 @@ sealed record LiveSettings
     public static LiveSettings Load(string path)
     {
         if (!File.Exists(path))
-            return new LiveSettings();
+            return Defaults;
         try
         {
             JsonElement json = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(path));
@@ -93,7 +104,7 @@ sealed record LiveSettings
         {
             Console.Error.WriteLine($"Using default live settings. {error.Message}");
         }
-        return new LiveSettings();
+        return Defaults;
     }
 
     public void Save(string path)

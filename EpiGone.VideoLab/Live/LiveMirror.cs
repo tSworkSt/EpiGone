@@ -73,6 +73,7 @@ sealed partial class LiveMirror : Form
         DoubleBuffered = true;
         TopMost = true;
         ResizeRedraw = true;
+        LiveShortcuts.Bind(this, RunShortcut);
 
         ResizeBegin += (_, _) => dragging = true;
         LocationChanged += (_, _) => RefreshCapture();
@@ -94,10 +95,9 @@ sealed partial class LiveMirror : Form
         };
     }
 
-    protected override void OnKeyUp(KeyEventArgs e)
+    private void RunShortcut(Keys key)
     {
-        base.OnKeyUp(e);
-        switch (e.KeyCode)
+        switch (key)
         {
             case Keys.Escape:
                 Close();
@@ -106,7 +106,7 @@ sealed partial class LiveMirror : Form
                 RestoreInput();
                 OpenSettings();
                 break;
-            case Keys.T when e.Modifiers == Keys.None:
+            case Keys.T:
                 ToggleClickThrough();
                 break;
             case Keys.C:
