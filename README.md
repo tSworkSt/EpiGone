@@ -32,7 +32,9 @@ The renderer checks 48 regions in a first pass. It dims brief peaks and reduces 
 
 Run `dotnet run --project EpiGone.VideoLab -- --live` for the experimental [live region](EpiGone.VideoLab/README.md#live-desktop-mirror). Position and resize the window over the area you want to filter. Space starts or stops capture and Esc exits. Press **S** or right-click for [live settings](EpiGone.VideoLab/README.md#live-settings). Enable [adaptive grid damping](EpiGone.VideoLab/README.md#adaptive-grid-damping) to limit changes locally after the shader and frame blend.
 
-Press **C** to inspect the [correction mask](EpiGone.VideoLab/README.md#correction-mask). Lighter gray shows where adaptive damping has a stronger effect. **M** toggles the [change map](EpiGone.VideoLab/README.md#change-map) for inspecting local brightness and color changes in the input. **Q** shows the [adaptive grid](EpiGone.VideoLab/README.md#adaptive-grid) over that map.
+Enable [pulse correction](EpiGone.VideoLab/README.md#pulse-correction) to slow local brightness rises when a drop is already visible in the lookahead window. Press **C** to inspect the combined [correction mask](EpiGone.VideoLab/README.md#correction-mask). **B** toggles cyan [Bézier contours](EpiGone.VideoLab/README.md#bézier-contours) around corrected areas.
+
+Press **P** for the [pulse map](EpiGone.VideoLab/README.md#pulse-map). It uses lookahead to classify local brightness rises without changing the filter. **M** toggles the [change map](EpiGone.VideoLab/README.md#change-map) for inspecting local brightness and color changes in the input. **Q** shows the [adaptive grid](EpiGone.VideoLab/README.md#adaptive-grid) over that map.
 
 ### Audio limiter
 

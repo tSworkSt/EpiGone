@@ -21,7 +21,7 @@ sealed class AdaptiveDamping
 
         map = new ChangeMap(size, settings.Brightness);
         if (settings.FeatherPixels > 0)
-            feather = new DampingFeather(size, maxStep, settings.FeatherPixels);
+            feather = new DampingFeather(size, maxStep, settings.FeatherPixels, settings.BezierFeather);
         bands = new AdaptiveGrid[(size.Height + AdaptiveGrid.RootSize - 1) / AdaptiveGrid.RootSize];
         for (int i = 0; i < bands.Length; i++)
         {
@@ -60,7 +60,7 @@ sealed class AdaptiveDamping
             for (int i = 0; i < tiles.Count; i++)
             {
                 Rectangle tile = tiles[i];
-                int peak = PeakDifference(target, tile);
+                int peak = PeakDifference(target, displayed, width, tile);
                 if (feather == null)
                     Advance(target, tile, peak);
                 else
@@ -73,7 +73,7 @@ sealed class AdaptiveDamping
         return displayed;
     }
 
-    private int PeakDifference(ReadOnlySpan<byte> target, Rectangle tile)
+    internal static int PeakDifference(ReadOnlySpan<byte> target, ReadOnlySpan<byte> displayed, int width, Rectangle tile)
     {
         // Compare with the last output, including any distance left from a previous step.
         int peak = 0;

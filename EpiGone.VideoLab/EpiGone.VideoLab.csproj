@@ -9,8 +9,25 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(LivePreview)' != 'true'">
+    <Compile Remove="Preview/**/*.cs" />
     <None Update="Live/Dampen.glsl" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- The shareable preview opens the stopped mirror. The normal CLI keeps its demo. -->
+  <PropertyGroup Condition="'$(LivePreview)' == 'true'">
+    <AssemblyName>EpiGone.Live</AssemblyName>
+    <OutputType>WinExe</OutputType>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile Condition="'$(SelfContained)' == 'true'">true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <Version>0.1.0-preview.5</Version>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(LivePreview)' == 'true'">
+    <Compile Remove="Program.cs;Basics.cs;CorrectionPlan.cs;VideoReader.cs;VideoRenderer.cs" />
+    <EmbeddedResource Include="Live/Dampen.glsl" LogicalName="Dampen.glsl" />
   </ItemGroup>
 
 </Project>

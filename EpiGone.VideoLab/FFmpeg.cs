@@ -5,8 +5,14 @@ static class FFmpeg
     // Two moving averages give the middle frame the highest weight.
     public const int StrictRadius = 12;
 
-    public static string CenteredBlend(int radius) =>
-        $"tmix=frames={radius + 1},tmix=frames={radius + 1},trim=start_frame={radius}";
+    public static string CenteredBlend(int radius, bool trimStart = true)
+    {
+        if (radius == 0)
+            return "";
+
+        string mix = $"tmix=frames={radius + 1},tmix=frames={radius + 1}";
+        return trimStart ? $"{mix},trim=start_frame={radius}" : mix;
+    }
 
     public static ProcessStartInfo CreateStartInfo(string[] arguments)
     {
@@ -19,7 +25,7 @@ static class FFmpeg
         };
     }
 
-    private static string FindExecutable()
+    internal static string FindExecutable()
     {
         string? configured = Environment.GetEnvironmentVariable("EPIGONE_FFMPEG");
         if (!string.IsNullOrWhiteSpace(configured))

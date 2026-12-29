@@ -1,7 +1,7 @@
 ﻿using System.Drawing;
 
 const int lookaheadMs = 1000;
-const int maxSpikeMs = 350; // Try 150, then run the same demo again.
+const int maxSpikeMs = PulseMap.MaxPulseMs;
 const string renderUsage = "--render \"clip.mp4\" \"render.mkv\" [--strict [--clarity 0-5] | --threshold 0.10 | --baseline] [--test-sizes]";
 double threshold = 0.30;
 
@@ -18,7 +18,9 @@ if (args is ["--help"])
     Console.WriteLine("--strict starts at maximum damping (clarity 0). Higher clarity is opt-in.");
     Console.WriteLine("--test-sizes writes four separate files in render-sizes at 5%, 15%, 40% and 100%.");
     Console.WriteLine("dotnet run -- --live   Space starts or stops capture. S opens settings.");
-    Console.WriteLine("C toggles the adaptive correction mask. M toggles the change map. Q toggles its grid.");
+    Console.WriteLine("T toggles click-through on the live picture. Follow the lower-left shortcut to restore control.");
+    Console.WriteLine("C toggles the correction mask. B toggles its Bézier outlines. M toggles the change map. Q toggles its grid.");
+    Console.WriteLine("P toggles the pulse map. Amber means incomplete lookahead, red a pulse, blue a sustained rise.");
     Console.WriteLine("Omit the path for the demo. Use --basics for the original A-E exercise.");
     return;
 }

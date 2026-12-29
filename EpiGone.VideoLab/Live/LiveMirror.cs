@@ -2,12 +2,13 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
-sealed class LiveMirror : Form
-{
-    private enum View { Picture, Changes, Grid, Mask }
+enum LiveView { Picture, Changes, Grid, Pulses, Mask, Contours }
 
+sealed partial class LiveMirror : Form
+{
     private const uint ExcludeFromCapture = 0x11;
-    private const string LiveTitle = "EpiGone  /  Live region     •     C   Mask     •     M   Map     •     Q   Grid     •     S   Settings";
+    private const int WsExTransparent = 0x20;
+    private const string LiveTitle = "EpiGone  /  Live     •     P   Pulses     •     C   Mask     •     B   Curves     •     M   Map     •     Q   Grid     •     S   Settings";
     private const string MapTitle = "Change map   /   Q   Show grid     •     M   Live     •     Amber +   Cyan −   Violet color";
     private const string GridTitle = "Adaptive grid   /   Q   Hide grid     •     M   Live     •     Amber +   Cyan −   Violet color";
     private readonly string settingsPath;
@@ -18,13 +19,27 @@ sealed class LiveMirror : Form
     private Rectangle windowedBounds;
     private CancellationTokenSource? session;
     private bool live, dragging, closing;
-    private volatile View view;
-    private bool ShowingChanges => view is View.Changes or View.Grid;
+    private volatile LiveView view;
+    private bool ShowingChanges => view is LiveView.Changes or LiveView.Grid;
+    private bool Correcting => settings.UsesAdaptiveBlending() || settings.AdaptiveDamping || settings.UsesPulseCorrection();
     private ChangeMapView? activeMap;
     private string status = "Stopped   •   Position this window over the area to filter";
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowDisplayAffinity(nint window, uint affinity);
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams parameters = base.CreateParams;
+            // Chromium stops painting fully covered windows. This paint-order flag
+            // keeps our mirror out of its occlusion calculation. Keep the form
+            // non-layered so it still paints opaquely and receives mouse input.
+            parameters.ExStyle |= WsExTransparent;
+            return parameters;
+        }
+    }
 
     public static void Run()
     {
@@ -87,16 +102,26 @@ sealed class LiveMirror : Form
                 Close();
                 break;
             case Keys.S:
+                RestoreInput();
                 OpenSettings();
                 break;
+            case Keys.T when e.Modifiers == Keys.None:
+                ToggleClickThrough();
+                break;
             case Keys.C:
-                SelectView(view == View.Mask ? View.Picture : View.Mask);
+                SelectView(view is LiveView.Mask or LiveView.Contours ? LiveView.Picture : LiveView.Mask);
+                break;
+            case Keys.B:
+                SelectView(view == LiveView.Contours ? LiveView.Mask : LiveView.Contours);
+                break;
+            case Keys.P:
+                SelectView(view == LiveView.Pulses ? LiveView.Picture : LiveView.Pulses);
                 break;
             case Keys.M:
-                SelectView(ShowingChanges ? View.Picture : View.Changes);
+                SelectView(ShowingChanges ? LiveView.Picture : LiveView.Changes);
                 break;
             case Keys.Q:
-                SelectView(view == View.Grid ? View.Changes : View.Grid);
+                SelectView(view == LiveView.Grid ? LiveView.Changes : LiveView.Grid);
                 break;
             case Keys.Space:
                 live = !live;
@@ -120,20 +145,22 @@ sealed class LiveMirror : Form
         }
     }
 
-    private void SelectView(View next)
+    private void SelectView(LiveView next)
     {
+        RestoreInput();
         bool wasRaw = ShowingChanges;
+        bool wasPulses = view == LiveView.Pulses;
         view = next;
         UpdateTitle();
 
-        // Only crossing between the raw and filtered pipelines requires a new FFmpeg session.
-        if (wasRaw != ShowingChanges)
+        // The pulse map owns a separate history. M/Q can still share theirs.
+        if (wasRaw != ShowingChanges || wasPulses != (view == LiveView.Pulses))
         {
             RefreshCapture();
             return;
         }
         if (activeMap != null)
-            activeMap.ShowGrid = view == View.Grid;
+            activeMap.ShowGrid = view == LiveView.Grid;
         Invalidate();
     }
 
@@ -141,11 +168,13 @@ sealed class LiveMirror : Form
     {
         Text = view switch
         {
-            View.Changes => MapTitle,
-            View.Grid => GridTitle,
-            View.Mask when !settings.AdaptiveDamping =>
-                "Correction mask   /   Damping off     •     S   Enable adaptive grid damping     •     C   Live",
-            View.Mask => "Correction mask   /   C   Live     •     Black   None     •     Lighter   More damping",
+            LiveView.Changes => MapTitle,
+            LiveView.Grid => GridTitle,
+            LiveView.Pulses => $"Pulse map   /   P   Live   •   ~{settings.PulseMapDelayMs()} ms   •   Amber ?   Red pulse   Blue held",
+            LiveView.Mask or LiveView.Contours when !Correcting =>
+                "Correction mask   /   Damping off     •     S   Enable adaptive blending, grid or pulses     •     C   Live",
+            LiveView.Mask => "Correction mask   /   B   Show curves     •     C   Live     •     Lighter   Larger change",
+            LiveView.Contours => "Bézier contours   /   B   Hide curves     •     C   Live     •     Cyan   Correction boundary",
             _ => LiveTitle
         };
     }
@@ -190,6 +219,7 @@ sealed class LiveMirror : Form
     // gdigrab fixes the rectangle when it starts. Never mix buffered frames from two locations.
     private void RefreshCapture()
     {
+        RestoreInput();
         Invalidate();
         if (session != null)
             session.Cancel();
@@ -201,7 +231,12 @@ sealed class LiveMirror : Form
     {
         using CancellationTokenSource stop = new();
         session = stop;
-        status = ShowingChanges ? "Starting the change map…" : "Filling the frame buffer…";
+        status = view switch
+        {
+            LiveView.Pulses => "Filling the pulse buffer…",
+            LiveView.Changes or LiveView.Grid => "Starting the change map…",
+            _ => "Filling the frame buffer…"
+        };
         try
         {
             // Coalesce move/resize events from snapping, maximizing and DPI changes.
@@ -216,13 +251,18 @@ sealed class LiveMirror : Form
             // A capture and its bitmap must always use the same settings, even during cancellation.
             LiveSettings current = settings;
             Size size = current.ProcessingSize(source.Size);
-            ChangeMapView? map = ShowingChanges
-                ? new ChangeMapView(size, current.Brightness) { ShowGrid = view == View.Grid }
-                : null;
-            activeMap = map;
+            activeMap = null;
+            Func<byte[], byte[]>? diagnostic = null;
+            if (ShowingChanges)
+            {
+                activeMap = new ChangeMapView(size, current.Brightness) { ShowGrid = view == LiveView.Grid };
+                diagnostic = activeMap.Render;
+            }
+            else if (view == LiveView.Pulses)
+                diagnostic = new PulseMapView(size, current).Render;
             pictureBounds = new Rectangle(PointToClient(source.Location), source.Size);
             using Bitmap buffer = new(size.Width, size.Height, PixelFormat.Format24bppRgb);
-            await Task.Run(() => LiveCapture.ReadAsync(source, current, map, () => view == View.Mask,
+            await Task.Run(() => LiveCapture.ReadAsync(source, current, diagnostic, () => view,
                 bytes => InvokeAsync(() => Present(buffer, bytes, stop.Token), stop.Token), stop.Token));
         }
         catch (Exception error) when (error is IOException or InvalidDataException or
@@ -237,6 +277,7 @@ sealed class LiveMirror : Form
         }
         finally
         {
+            RestoreInput();
             picture = null;
             activeMap = null;
             session = null;
@@ -260,8 +301,11 @@ sealed class LiveMirror : Form
         {
             // FFmpeg packs rows tightly. A Windows bitmap may pad each row to four bytes.
             int rowBytes = buffer.Width * 3;
-            for (int y = 0; y < buffer.Height; y++)
-                Marshal.Copy(bytes, y * rowBytes, data.Scan0 + y * data.Stride, rowBytes);
+            if (data.Stride == rowBytes)
+                Marshal.Copy(bytes, 0, data.Scan0, rowBytes * buffer.Height);
+            else
+                for (int y = 0; y < buffer.Height; y++)
+                    Marshal.Copy(bytes, y * rowBytes, data.Scan0 + y * data.Stride, rowBytes);
         }
         finally
         {
@@ -293,29 +337,37 @@ sealed class LiveMirror : Form
         {
             string details = view switch
             {
-                View.Changes or View.Grid => "Amber rise    Cyan fall    Violet color change",
-                View.Mask when !settings.AdaptiveDamping => "Damping off    S   Enable adaptive grid damping",
-                View.Mask => "Black   No correction    Lighter gray   Stronger correction",
-                _ => $"Brightness {settings.Brightness}%    Color {settings.Color}%    Smoothing ~{settings.NominalDelayMs()} ms"
+                LiveView.Changes or LiveView.Grid => "Amber rise    Cyan fall    Violet color change",
+                LiveView.Pulses => $"Amber incomplete    Red pulse    Blue sustained    Lookahead ~{settings.PulseMapDelayMs()} ms",
+                LiveView.Mask or LiveView.Contours when !Correcting => "Damping off    S   Enable adaptive blending, grid or pulses",
+                LiveView.Mask => "Black   No correction    Lighter gray   Larger change",
+                LiveView.Contours => "Cyan   Correction boundary    B   Hide curves    C   Live",
+                _ => $"Brightness {settings.Brightness}%    Color {settings.Color}%    Picture delay ~{settings.NominalDelayMs()} ms"
             };
             string name = view switch
             {
-                View.Grid => "Adaptive grid",
-                View.Changes => "Change map",
-                View.Mask => "Correction mask",
-                _ => settings.AdaptiveDamping ? "Live region   /   Adaptive damping" : "Live region"
+                LiveView.Grid => "Adaptive grid",
+                LiveView.Pulses => "Pulse map",
+                LiveView.Changes => "Change map",
+                LiveView.Mask => "Correction mask",
+                LiveView.Contours => "Bézier contours",
+                _ => settings.UsesAdaptiveBlending() ? "Live region   /   Adaptive blending" :
+                    settings.UsesPulseCorrection() ? "Live region   /   Pulse correction" :
+                    settings.AdaptiveDamping ? "Live region   /   Adaptive damping" : "Live region"
             };
             TextRenderer.DrawText(e.Graphics, $"{name}   /   {status}\n" +
                 $"{details}    Target {settings.TargetFps} fps\n\n" +
-                "C   Mask      M   Map      Q   Grid      S   Settings      Space   Start / stop      F11   Fullscreen      Esc   Exit\n" +
+                "P   Pulses    C   Mask    B   Curves    M   Map    Q   Grid    S   Settings    Space   Start / stop    F11   Fullscreen    Esc   Exit\n" +
                 "Experimental. Flashes can remain. Moving or closing reveals the desktop.",
                 Font, ClientRectangle, ForeColor, TextFormatFlags.HorizontalCenter |
                 TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
         }
+        DrawInputStatus(e.Graphics);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        RestoreInput();
         closing = true;
         live = false;
         if (session != null)

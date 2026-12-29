@@ -9,8 +9,9 @@ sealed class DampingFeather
     private readonly byte[] peaks;
     private readonly int[] gain = new int[256];
     private readonly double[] influence = new double[Cell];
+    private readonly ContourFeather? contours;
 
-    public DampingFeather(Size size, int maxStep, int radius)
+    public DampingFeather(Size size, int maxStep, int radius, bool bezier)
     {
         this.size = size;
         // A one-cell border of zero peaks means no extra damping beyond the image.
@@ -26,9 +27,16 @@ sealed class DampingFeather
         for (int i = 0; i < Cell; i++)
         {
             double distance = Math.Min(i, Cell - 1 - i) + 0.5;
-            double t = Math.Clamp(distance / radius, 0, 1);
-            influence[i] = 1 - t * t * (3 - 2 * t);
+            influence[i] = Falloff(distance, radius);
         }
+        if (bezier)
+            contours = new ContourFeather(size, radius);
+    }
+
+    internal static double Falloff(double distance, int radius)
+    {
+        double t = Math.Clamp(distance / radius, 0, 1);
+        return 1 - t * t * (3 - 2 * t);
     }
 
     // All quadtree leaves align to the smallest cell. Repeating a large leaf's peak
@@ -45,6 +53,8 @@ sealed class DampingFeather
 
     public void Apply(byte[] target, byte[] displayed)
     {
+        // Read the previous picture before any worker starts advancing it.
+        contours?.Measure(target, displayed, gain);
         Parallel.For(0, (size.Height + Cell - 1) / Cell, row =>
         {
             for (int x = 0; x < size.Width; x += Cell)
@@ -66,7 +76,8 @@ sealed class DampingFeather
             int vertical = cell + (y < Half ? -stride : stride);
             int edgeY = Math.Min(local, gain[peaks[vertical]]);
             double center = Blend(local, edgeY, influence[y]);
-            int p = ((top + y) * size.Width + left) * 3;
+            int pixel = (top + y) * size.Width + left;
+            int p = pixel * 3;
             for (int x = 0; x < width; x++)
             {
                 // At a shared edge or corner the strongest damping wins (smallest gain).
@@ -75,6 +86,8 @@ sealed class DampingFeather
                 int corner = Math.Min(Math.Min(edgeX, edgeY), gain[peaks[vertical + side]]);
                 double edge = Blend(edgeX, corner, influence[y]);
                 int allowed = (int)Blend(center, edge, influence[x]);
+                if (contours != null)
+                    allowed = Math.Min(allowed, contours.LimitAt(pixel + x));
                 for (int c = 0; c < 3; c++, p++)
                 {
                     int delta = target[p] - displayed[p];
