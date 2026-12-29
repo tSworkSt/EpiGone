@@ -59,3 +59,11 @@ Run `dotnet run --project EpiGone`. Enter `apo` to check the configuration. It a
 | `limiter output 0.9` | Set the normalized output |
 
 Both controls accept values from 0 to 1 with a decimal point.
+
+## License
+
+EpiGone is licensed under the [Apache License 2.0](LICENSE).
+
+Community contributions, modifications, and improvements are welcome.
+
+Copyright © 2026 tSworkSt.
