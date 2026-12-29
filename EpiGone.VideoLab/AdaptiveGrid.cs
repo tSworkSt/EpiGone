@@ -5,6 +5,7 @@ sealed class AdaptiveGrid(Size size, int firstY = 0, int endY = int.MaxValue)
     public const int MinSize = 8;
     private const int Border = 2;
     private const int HoldMs = 300;
+    private const double LightPeak = 0.08, ColorPeak = 0.09;
     private readonly List<Rectangle> leaves = new();
     private readonly Dictionary<Rectangle, long> splitUntil = new();
 
@@ -57,11 +58,18 @@ sealed class AdaptiveGrid(Size size, int firstY = 0, int endY = int.MaxValue)
                 light.Add(sample.LuminanceDelta);
                 color.Add(sample.ColorDistance);
             }
+            // No final mean can be within one peak threshold of both extremes.
+            // A tile that already must split needs no more samples.
+            if (light.ExceedsRange(LightPeak) || color.ExceedsRange(ColorPeak))
+            {
+                splitUntil[tile] = nowMs + HoldMs;
+                return true;
+            }
         }
 
         // Experimental subdivision thresholds, independent of the diagnostic palette.
         int count = area.Width * area.Height;
-        if (light.IsMixed(count, 0.02, 0.08) || color.IsMixed(count, 0.03, 0.09))
+        if (light.IsMixed(count, 0.02, LightPeak) || color.IsMixed(count, 0.03, ColorPeak))
         {
             splitUntil[tile] = nowMs + HoldMs;
             return true;
@@ -82,9 +90,12 @@ sealed class AdaptiveGrid(Size size, int firstY = 0, int endY = int.MaxValue)
         {
             sum += value;
             squares += value * value;
-            low = Math.Min(low, value);
-            high = Math.Max(high, value);
+            // ChangeMap emits finite values, so plain comparisons suffice.
+            low = value < low ? value : low;
+            high = value > high ? value : high;
         }
+
+        public readonly bool ExceedsRange(double peak) => high - low > 2 * peak + 1e-12;
 
         public readonly bool IsMixed(int count, double deviation, double peak)
         {

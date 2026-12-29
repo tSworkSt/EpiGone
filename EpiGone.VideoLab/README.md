@@ -51,6 +51,10 @@ Moving, minimizing or closing can reveal the unfiltered desktop. Protected surfa
 
 ### Windows test preview
 
+If active capture or drawing fails, the mirror tries to stop on a black screen and turn off click-through. Press **Space** to retry or **S** to lower the processing resolution. For a fullscreen issue, first use a static browser page and keep EpiGone's own window size fixed.
+
+The latest failure report is stored beside the live profile at `%USERPROFILE%\.config\epigone\live.failure.log`. It includes the exception and stack, window geometry, click-through state and filter settings. It contains no image data. Review it for local paths before sharing. Unexpected window errors can still show the Windows exception dialog.
+
 The preview opens the stopped mirror directly. Build either Windows x64 executable from the repository root.
 
 ```powershell

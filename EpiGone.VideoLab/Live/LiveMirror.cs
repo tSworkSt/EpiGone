@@ -16,6 +16,7 @@ sealed partial class LiveMirror : Form
     private LiveSettingsForm? settingsForm;
     private Bitmap? picture;
     private Rectangle pictureBounds;
+    private string? failureNotice;
     private Rectangle windowedBounds;
     private CancellationTokenSource? session;
     private bool live, dragging, closing;
@@ -231,6 +232,9 @@ sealed partial class LiveMirror : Form
     {
         using CancellationTokenSource stop = new();
         session = stop;
+        failureNotice = null;
+        DoubleBuffered = true;
+        pictureBounds = Rectangle.Empty;
         status = view switch
         {
             LiveView.Pulses => "Filling the pulse buffer…",
@@ -265,13 +269,12 @@ sealed partial class LiveMirror : Form
             await Task.Run(() => LiveCapture.ReadAsync(source, current, diagnostic, () => view,
                 bytes => InvokeAsync(() => Present(buffer, bytes, stop.Token), stop.Token), stop.Token));
         }
-        catch (Exception error) when (error is IOException or InvalidDataException or
-            System.ComponentModel.Win32Exception or OperationCanceledException or InvalidOperationException)
+        catch (Exception error) when (error is IOException or InvalidDataException or OperationCanceledException ||
+            IsDisplayError(error))
         {
             if (!stop.IsCancellationRequested)
             {
-                live = false;
-                status = error.Message;
+                StopAfterFailure("Capture", error);
                 Console.Error.WriteLine(error);
             }
         }
@@ -318,7 +321,31 @@ sealed partial class LiveMirror : Form
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        base.OnPaint(e);
+        // Avoid retrying the failed image or status-strip draw on every repaint.
+        if (failureNotice != null)
+        {
+            e.Graphics.Clear(Color.Black);
+            TextRenderer.DrawText(e.Graphics, failureNotice, Font, ClientRectangle, ForeColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
+                TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
+            return;
+        }
+
+        try
+        {
+            base.OnPaint(e);
+            PaintMirror(e);
+        }
+        catch (Exception error) when (session != null && IsDisplayError(error))
+        {
+            // Handle the fault inside OnPaint so WinForms can keep repainting this control.
+            StopAfterFailure("Paint", error);
+            e.Graphics.Clear(Color.Black);
+        }
+    }
+
+    private void PaintMirror(PaintEventArgs e)
+    {
         if (picture != null && session is { IsCancellationRequested: false })
         {
             if (picture.Size == pictureBounds.Size)

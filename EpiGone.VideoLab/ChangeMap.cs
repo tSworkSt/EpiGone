@@ -5,7 +5,7 @@ sealed class ChangeMap
 {
     // One conversion per possible input value instead of three powers per pixel per frame.
     private readonly double[] linear = new double[256];
-    private readonly RegionColor[] previous;
+    private readonly byte[] previous;
     private readonly SampleChange[] changes;
     private bool initialized;
 
@@ -20,15 +20,22 @@ sealed class ChangeMap
         }
 
         int count = checked(size.Width * size.Height);
-        previous = new RegionColor[count];
+        previous = new byte[checked(count * 3)];
         changes = new SampleChange[count];
     }
 
     // One map per capture session. The result is reused on the next call.
     public ReadOnlyMemory<SampleChange> Measure(byte[] bgr)
     {
-        if (bgr.Length != changes.Length * 3)
+        if (bgr.Length != previous.Length)
             throw new ArgumentException("Expected one complete BGR frame.", nameof(bgr));
+
+        if (!initialized)
+        {
+            bgr.CopyTo(previous, 0);
+            initialized = true;
+            return changes;
+        }
 
         // Each sample only reads its own history. Finish every block before the grid reads neighbors.
         const int block = 64 * 1024;
@@ -38,27 +45,40 @@ sealed class ChangeMap
             Parallel.For(0, (changes.Length + block - 1) / block, i =>
                 MeasureRange(bgr, i * block, Math.Min((i + 1) * block, changes.Length)));
 
-        initialized = true;
         return changes;
     }
 
     private void MeasureRange(ReadOnlySpan<byte> bgr, int start, int end)
     {
+        ReadOnlySpan<byte> incoming = bgr.Slice(start * 3, (end - start) * 3);
+        Span<byte> history = previous.AsSpan(start * 3, incoming.Length);
+        if (incoming.SequenceEqual(history))
+        {
+            changes.AsSpan(start, end - start).Clear();
+            return;
+        }
+
         for (int i = start; i < end; i++)
         {
             int p = i * 3;
-            RegionColor current = RegionColor.FromLinear(
-                linear[bgr[p + 2]], linear[bgr[p + 1]], linear[bgr[p]]);
-            RegionColor before = previous[i];
-            previous[i] = current;
-            if (!initialized)
+            byte b = bgr[p], g = bgr[p + 1], r = bgr[p + 2];
+            byte oldB = previous[p], oldG = previous[p + 1], oldR = previous[p + 2];
+            if (b == oldB && g == oldG && r == oldR)
+            {
+                changes[i] = default;
                 continue;
+            }
 
+            // Store 3 bytes per pixel instead of 3 doubles. Convert only changed pairs.
+            RegionColor current = RegionColor.FromLinear(linear[r], linear[g], linear[b]);
+            RegionColor before = RegionColor.FromLinear(linear[oldR], linear[oldG], linear[oldB]);
             double delta = current.Luminance - before.Luminance;
             // Chromaticity ratios are unstable near black. Keep measuring brightness there.
             double distance = current.Luminance >= RegionColor.MinColorLight &&
                 before.Luminance >= RegionColor.MinColorLight ? current.DistanceTo(before) : 0;
             changes[i] = new SampleChange(delta, distance);
         }
+        incoming.CopyTo(history);
     }
+
 }

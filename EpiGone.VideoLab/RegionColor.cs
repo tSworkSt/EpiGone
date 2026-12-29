@@ -1,4 +1,5 @@
 using System.Drawing;
+using System.Runtime.CompilerServices;
 
 // CIE 1976 u' and v' describe color separately from linear luminance.
 readonly record struct RegionColor(double Luminance, double U, double V)
@@ -30,6 +31,7 @@ readonly record struct RegionColor(double Luminance, double U, double V)
     }
 
     // A single sample or a sum of linear samples. The count cancels out in the two ratios.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static RegionColor FromLinear(double r, double g, double b, int count = 1)
     {
         double X = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;

@@ -24,6 +24,7 @@
 #:include ../EpiGone.VideoLab/Live/LiveCapture.cs
 #:include ../EpiGone.VideoLab/Live/LiveMirror.cs
 #:include ../EpiGone.VideoLab/Live/LiveMirror.ClickThrough.cs
+#:include ../EpiGone.VideoLab/Live/LiveMirror.Failures.cs
 #:include ../EpiGone.VideoLab/Live/LiveSettings.cs
 #:include ../EpiGone.VideoLab/Live/LiveSettingsForm.cs
 #:include ../EpiGone.VideoLab/Live/RangeTrackBar.cs
@@ -85,6 +86,7 @@ static class LiveChecks
         };
         // Never read or overwrite the user's own settings during a test.
         string settingsPath = Path.Combine(Path.GetTempPath(), $"epigone-live-{Guid.NewGuid():N}.json");
+        string failurePath = Path.ChangeExtension(settingsPath, "failure.log");
         using LiveMirror mirror = new(settingsPath) { StartPosition = FormStartPosition.Manual, Location = new Point(80, 72) };
         using Bitmap sample = new(960, 400);
         void Key(Keys key) => SendMessage(mirror.Handle, 0x0101 /* WM_KEYUP */, (int)key, 0);
@@ -146,6 +148,23 @@ static class LiveChecks
 
                 SendMessage(mirror.Handle, 0x0312 /* WM_HOTKEY */, 0x4550, 0);
                 CheckMirrorStyle();
+                // Simulate a drawing fault while clicks are going to the covered window.
+                Key(Keys.T);
+                void FailPaint(object? sender, PaintEventArgs e) =>
+                    throw new ArgumentException("Simulated live drawing failure");
+                mirror.Paint += FailPaint;
+                mirror.Refresh();
+                mirror.Paint -= FailPaint;
+                CheckMirrorStyle();
+                string log = File.ReadAllText(failurePath);
+                if (!log.Contains("ClickThrough=True") || !log.Contains("Simulated live drawing failure") ||
+                    !log.Contains("FailPaint"))
+                    throw new InvalidDataException("The paint diagnostic lost the original state or stack trace.");
+                ReadWindow();
+                if (Level(client.Left + 1, client.Top + 1) != 0)
+                    throw new InvalidDataException("The mirror retained a picture after the drawing error.");
+                Key(Keys.Space);
+                await WaitFor(() => Level(160, 150) is >= 9 and <= 12, "first filtered frame after recovery");
                 Key(Keys.T);
                 mirror.Location = new Point(212, 80);
                 await WaitForBoundary();
@@ -443,6 +462,7 @@ static class LiveChecks
         finally
         {
             File.Delete(settingsPath);
+            File.Delete(failurePath);
         }
 
         Task WaitForBoundary() => WaitFor(() => Level(415, 150) is >= 9 and <= 12 &&
@@ -982,6 +1002,21 @@ static class LiveChecks
             throw new InvalidDataException("The map lost a local rise, fall or color change.");
         if (map.Measure(after).Span.ContainsAnyExcept(default(SampleChange)))
             throw new InvalidDataException("A repeated frame must have no measured changes.");
+
+        // The capture reuses the same byte array. Exercise both sides of a worker boundary
+        // and a short final block. A pixel that stops changing must lose its old delta.
+        const int boundary = 64 * 1024;
+        ChangeMap blocks = new(new Size(boundary + 2, 1));
+        byte[] reusable = new byte[(boundary + 2) * 3];
+        blocks.Measure(reusable);
+        reusable.AsSpan((boundary - 1) * 3, 6).Fill(255);
+        ReadOnlySpan<SampleChange> rise = blocks.Measure(reusable).Span;
+        if (rise[boundary - 1].LuminanceDelta < 0.99 || rise[boundary].LuminanceDelta < 0.99)
+            throw new InvalidDataException("The capture buffer replaced the change history.");
+        reusable.AsSpan((boundary + 1) * 3, 3).Fill(255);
+        ReadOnlySpan<SampleChange> next = blocks.Measure(reusable).Span;
+        if (next[..^1].ContainsAnyExcept(default(SampleChange)) || next[^1].LuminanceDelta < 0.99)
+            throw new InvalidDataException("An unchanged block or pixel retained its previous change.");
 
         ChangeMapView view = new(new Size(3, 1), 100);
         view.Render(before);

@@ -86,7 +86,23 @@ sealed partial class LiveMirror
             Activate();
             return;
         }
-        base.WndProc(ref message);
+        try
+        {
+            base.WndProc(ref message);
+        }
+        catch (Exception error) when (session != null && failureNotice == null)
+        {
+            // WinForms can fail while allocating its paint buffer before OnPaint runs.
+            const int wmPaint = 0x000F;
+            if (message.Msg == wmPaint && IsDisplayError(error))
+            {
+                DoubleBuffered = false;
+                StopAfterFailure("Paint buffer", error);
+                return;
+            }
+            LogFailure($"Window message 0x{message.Msg:X4}", error);
+            throw;
+        }
     }
 
     protected override void OnHandleDestroyed(EventArgs e)
