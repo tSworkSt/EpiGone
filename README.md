@@ -6,9 +6,9 @@ I wish I could actually get this program through clinical trials or whatever wor
 
 [Read the anonymous reviews](REVIEWS.txt) - The written review for the current preview is still pending.
 
-> **Vibe-coded with love :3** I designed the architecture and worked on the code with OpenAI Codex. Codex wrote most of the implementation.
+> **Vibe-coded with love :3** I designed the architecture and worked on the code with OpenAI Codex. The generated code is reviewed by me, too :D
 >
-> Codex drafted the review link and status, the project overview below, the “Get started” section, and the full VideoLab README.
+> Codex drafted the project overview below, the “Get started” section, and the VideoLab README.
 
 A Windows prototype for controlling loud audio and reducing brief brightness and color changes in local videos. The two parts currently run as separate .NET 10 console projects.
 
