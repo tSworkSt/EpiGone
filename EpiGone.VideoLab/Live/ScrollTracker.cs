@@ -143,7 +143,7 @@ sealed class ScrollTracker
         for (int left = tile.Left; left < tile.Right; left += PulseMap.Cell)
         {
             int region = top / PulseMap.Cell * stride + left / PulseMap.Cell;
-            bool held = pulses?.HoldsRegion(region) == true;
+            PulseCorrection? mask = pulses?.HoldsRegion(region) == true ? pulses : null;
             int right = Math.Min(tile.Right, left + PulseMap.Cell);
             int bottom = Math.Min(tile.Bottom, top + PulseMap.Cell);
             for (int y = top; y < bottom; y++)
@@ -152,7 +152,7 @@ sealed class ScrollTracker
                 int pixel = y * size.Width + x;
                 byte old = weights[pixel];
                 weights[pixel] = 0;
-                if (held || x + shift.X < 0 || x + shift.X >= size.Width ||
+                if ((mask != null && mask.HoldsPixel(pixel)) || x + shift.X < 0 || x + shift.X >= size.Width ||
                     y + shift.Y < 0 || y + shift.Y >= size.Height)
                     continue;
                 if (shift.IsEmpty)

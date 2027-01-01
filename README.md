@@ -4,7 +4,7 @@ A program designed to (hopefully and in the future) provide people with high sen
 
 I wish I could actually get this program through clinical trials or whatever works. Also, completely free! (But not free for corporations to steal my idea and code)
 
-[Read the anonymous reviews](REVIEWS.txt) - The written review for the current preview is still pending.
+[Read the anonymous reviews, including Preview 5.6](REVIEWS.txt)
 
 > **Vibe-coded with love :3** I designed the architecture and worked on the code with OpenAI Codex. The generated code is reviewed by me, too :D
 >

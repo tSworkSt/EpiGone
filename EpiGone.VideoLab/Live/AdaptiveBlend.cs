@@ -45,8 +45,7 @@ sealed class AdaptiveBlend
         // Match against the intact previous picture before any worker overwrites it.
         scrolling?.Measure(previous, center, pulses);
 
-        // Use the detector's cell boundaries only for the pulse veto. Each pixel
-        // gets its own weight so an adjacent moving object can keep its detail.
+        // Most cells have no pulse. Only look up individual holds in affected cells.
         int columns = (size.Width + PulseMap.Cell - 1) / PulseMap.Cell;
         int rows = (size.Height + PulseMap.Cell - 1) / PulseMap.Cell;
         Parallel.For(0, rows, row =>
@@ -55,11 +54,11 @@ sealed class AdaptiveBlend
             int bottom = Math.Min(top + PulseMap.Cell, size.Height);
             for (int column = 0; column < columns; column++)
             {
-                bool held = pulses?.HoldsRegion(row * columns + column) == true;
+                PulseCorrection? mask = pulses?.HoldsRegion(row * columns + column) == true ? pulses : null;
                 int left = column * PulseMap.Cell;
                 int right = Math.Min(left + PulseMap.Cell, size.Width);
                 for (int y = top; y < bottom; y++)
-                    BlendRow(full, center, y * size.Width + left, y * size.Width + right, held);
+                    BlendRow(full, center, y * size.Width + left, y * size.Width + right, mask);
             }
         });
         return center;
@@ -70,19 +69,13 @@ sealed class AdaptiveBlend
     public byte[] ApplyScrollDetail(byte[] display, byte[] center) =>
         scrolling?.Restore(display, previous, center) ?? display;
 
-    private void BlendRow(ReadOnlySpan<byte> full, Span<byte> center, int start, int end, bool held)
+    private void BlendRow(ReadOnlySpan<byte> full, Span<byte> center, int start, int end, PulseCorrection? mask)
     {
         int count = end - start;
         Span<byte> current = center.Slice(start * 3, count * 3);
         Span<byte> prior = previous.AsSpan(start * 3, current.Length);
         Span<sbyte> counters = activity.AsSpan(start, count);
-        if (held)
-        {
-            // Still save the unmodified center for matching when the pulse ends.
-            current.CopyTo(prior);
-            counters.Clear();
-        }
-        if (held || (current.SequenceEqual(prior) && !counters.ContainsAnyExcept((sbyte)0)))
+        if (current.SequenceEqual(prior) && !counters.ContainsAnyExcept((sbyte)0))
         {
             // A stationary center can already have a future pulse in the blend.
             full.Slice(start * 3, current.Length).CopyTo(current);
@@ -92,6 +85,13 @@ sealed class AdaptiveBlend
         for (int i = start; i < end; i++)
         {
             int p = i * 3;
+            if (mask != null && mask.HoldsPixel(i))
+            {
+                center.Slice(p, 3).CopyTo(previous.AsSpan(p, 3));
+                activity[i] = 0;
+                full.Slice(p, 3).CopyTo(center.Slice(p, 3));
+                continue;
+            }
             // Check both a sudden step and distance from the long blend. One
             // changing channel is enough to keep all three on the same blend.
             int step = 0, distance = 0;

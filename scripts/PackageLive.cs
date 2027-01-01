@@ -99,6 +99,8 @@ try
 
         Include(Path.Combine(published, "EpiGone.Live.exe"), "EpiGone.Live.exe");
         Include(guide, "START-HERE.txt");
+        Include(Path.GetFullPath("LICENSE"), "LICENSE");
+        Include(Path.GetFullPath("NOTICE"), "NOTICE");
         Include(Path.Combine(core, "LICENSE.TXT"), "Notices/DOTNET-LICENSE.txt");
         Include(Path.Combine(core, "THIRD-PARTY-NOTICES.TXT"), "Notices/THIRD-PARTY-NOTICES.txt");
         Include(Path.Combine(desktop, "LICENSE"), "Notices/WINDOWSDESKTOP-LICENSE.txt");

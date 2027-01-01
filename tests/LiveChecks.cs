@@ -18,7 +18,10 @@
 #:include ../EpiGone.VideoLab/Live/ContourFeather.cs
 #:include ../EpiGone.VideoLab/Live/ChangeMapView.cs
 #:include ../EpiGone.VideoLab/Live/PulseMapView.cs
+#:include ../EpiGone.VideoLab/Live/PulseTiming.cs
+#:include ../EpiGone.VideoLab/Live/PulseOverlay.cs
 #:include ../EpiGone.VideoLab/Live/PulseCorrection.cs
+#:include ../EpiGone.VideoLab/Live/PulseMotion.cs
 #:include ../EpiGone.VideoLab/Live/CorrectionMaskView.cs
 #:include ../EpiGone.VideoLab/Live/MaskContours.cs
 #:include ../EpiGone.VideoLab/Live/FrameWindow.cs
@@ -59,7 +62,11 @@ static class LiveChecks
     {
         CheckChanges();
         CheckPulses();
+        CheckPulseTiming();
+        CheckPulseOverlay();
         CheckPulseCorrection();
+        CheckPulsePixels();
+        CheckPulseMotion();
         CheckLocalRecovery();
         CheckAdaptiveBlend();
         CheckFrameWindow();
@@ -112,6 +119,8 @@ static class LiveChecks
         using Bitmap sample = new(960, 400);
         void Key(Keys key)
         {
+            if (Control.ModifierKeys != Keys.None)
+                Console.Error.WriteLine($"Test shortcut {key} received with modifiers {Control.ModifierKeys}.");
             SendMessage(mirror.Handle, 0x0100 /* WM_KEYDOWN */, (int)key, 0);
             SendMessage(mirror.Handle, 0x0101 /* WM_KEYUP */, (int)key, 0);
         }
@@ -123,9 +132,10 @@ static class LiveChecks
             const int extendedStyle = -20, transparent = 0x20, layered = 0x80000;
             int style = GetWindowLong(mirror.Handle, extendedStyle);
             Point center = mirror.PointToScreen(new Point(mirror.ClientSize.Width / 2, mirror.ClientSize.Height / 2));
-            if ((style & (transparent | layered)) != transparent || mirror.Opacity != 1 ||
-                WindowFromPoint(center) != mirror.Handle)
-                throw new InvalidDataException("The mirror must avoid Chromium occlusion while staying opaque and interactive.");
+            nint hit = WindowFromPoint(center);
+            if ((style & (transparent | layered)) != transparent || mirror.Opacity != 1 || hit != mirror.Handle)
+                throw new InvalidDataException("The mirror must avoid Chromium occlusion while staying opaque and interactive. " +
+                    $"Style={style:X}, opacity={mirror.Opacity}, hit={hit}, mirror={mirror.Handle}, modifiers={Control.ModifierKeys}.");
         }
 
         mirror.Shown += async (_, _) =>
@@ -397,8 +407,18 @@ static class LiveChecks
                     return mark.R is > 0 and <= 56 && mark.R > mark.G && mark.G > 0 && mark.B == 0 && Level(500, 150) == 0;
                 }, "localized amber rise with no future frames");
                 await WaitFor(() => Level(360, 150) == 0, "pulse trace fading");
+                Key(Keys.V);
+                if (!mirror.Text.StartsWith("Spatial timing") || !mirror.Text.Contains("above zero"))
+                    throw new InvalidDataException("A disabled window needs a visible lookahead hint.");
+                Key(Keys.P);
+                if (!mirror.Text.StartsWith("Pulse map"))
+                    throw new InvalidDataException("P should switch from spatial timing to the original map.");
                 Key(Keys.P);
                 await WaitFor(() => Level(360, 150) is >= 49 and <= 53, "live picture after the pulse map");
+                Key(Keys.O);
+                if (!mirror.Text.Contains("Enable pulse correction"))
+                    throw new InvalidDataException($"Missing pulse detection hint. Title={mirror.Text}, modifiers={Control.ModifierKeys}.");
+                Key(Keys.O);
                 lookahead.Value = 3;
                 if (!pulses.Enabled)
                     throw new InvalidDataException("A short, nonzero window can still confirm brief pulses.");
@@ -407,6 +427,14 @@ static class LiveChecks
                 target.BackColor = Color.FromArgb(48, 48, 48);
                 await WaitFor(() => Level(360, 150) is >= 18 and <= 21 && Level(500, 150) is >= 49 and <= 53,
                     "paired capture showing only the scaled, filtered half");
+                Key(Keys.V);
+                await WaitFor(() => mirror.Text.StartsWith("Spatial timing") && mirror.Text.Contains("Cyan travel") &&
+                    Level(360, 150) == 0 && Level(500, 150) == 0 &&
+                    panel.Controls.OfType<Label>().Any(label => label.Text.EndsWith("fps received")),
+                    "quiet spatial view with its own capture");
+                Key(Keys.V);
+                await WaitFor(() => Level(360, 150) is >= 18 and <= 21 && Level(500, 150) is >= 49 and <= 53,
+                    "filtered picture restored after spatial timing");
                 Label timing = (Label)panel.Controls["TimingFeedback"]!;
                 if (blending.Enabled || !timing.Text.Contains("1 frame (no blend)"))
                     throw new InvalidDataException("Lookahead alone should leave the picture unblended.");
@@ -422,6 +450,19 @@ static class LiveChecks
                 await WaitFor(() => Level(360, 150) is >= 18 and <= 21 && Level(500, 150) is >= 49 and <= 53 &&
                     panel.Controls.OfType<Label>().Any(label => label.Text.EndsWith("fps received")),
                     "adaptive blending with a delayed center and independent pulse sample");
+                Key(Keys.O);
+                if (!mirror.Text.StartsWith("Spatial overlay") || !mirror.Text.Contains("Together only"))
+                    throw new InvalidDataException("Missing the spatial overlay shortcut.");
+                Key(Keys.A);
+                await WaitFor(() => mirror.Text.Contains("Show all") && Level(360, 150) is >= 18 and <= 21 &&
+                    Level(500, 150) is >= 49 and <= 53, "synchronized events over the quiet filtered picture");
+                Key(Keys.A);
+                if (!mirror.Text.Contains("Together only"))
+                    throw new InvalidDataException("A should restore all timing marks.");
+                Key(Keys.O);
+                if (!mirror.Text.StartsWith("EpiGone") ||
+                    !panel.Controls.OfType<Label>().Any(label => label.Text.EndsWith("fps received")))
+                    throw new InvalidDataException("The overlay interrupted the live capture.");
                 panel.Close();
                 Console.WriteLine("Live region checks passed. Closing while capturing.");
             }
@@ -432,7 +473,11 @@ static class LiveChecks
             }
             finally
             {
-                Key(Keys.Escape);
+                // A failed input check can leave shortcuts unavailable.
+                if (Environment.ExitCode != 0)
+                    mirror.Close();
+                else
+                    Key(Keys.Escape);
             }
         };
         try
@@ -512,7 +557,8 @@ static class LiveChecks
                 if (ready())
                     return;
             }
-            throw new TimeoutException($"Missing {condition} in the live region.");
+            throw new TimeoutException($"Missing {condition} in the live region. Title={mirror.Text}, modifiers={Control.ModifierKeys}, " +
+                $"client={mirror.RectangleToScreen(mirror.ClientRectangle)}, sample={sample.GetPixel(80, 78)}, log={File.Exists(failurePath)}.");
         }
     }
 
@@ -568,16 +614,16 @@ static class LiveChecks
         if (picture[0] != 43 || picture[1] != 37 || picture[3] != 40 || picture[5] != 40 || full[0] != 40)
             throw new InvalidDataException("Small motion, sharp color change or the full-blend reference was lost.");
 
-        // The left cell contains a raw pulse. Even a small residual there must
-        // stay fully blended. The clipped cell on the right can still gain detail.
+        // A pulse covers half the left cell. Its other half and the clipped
+        // right cell should both keep their motion detail.
         byte[] bright = (byte[])dark.Clone();
-        bright.AsSpan(0, 16 * 3).Fill(192);
+        bright.AsSpan(0, 8 * 3).Fill(192);
         pulses.Observe(bright);
         pulses.Observe(dark);
         center = (byte[])full.Clone();
-        center[0] = center[^1] = 46;
+        center[0] = center[12 * 3] = center[^1] = 46;
         picture = blend.Apply(full, center, pulses);
-        if (picture[0] != 40 || picture[^1] != 43)
+        if (picture[0] != 40 || picture[12 * 3] != 43 || picture[^1] != 43)
             throw new InvalidDataException("Pulse protection crossed a cell boundary or failed to suppress detail.");
         pulses.Apply(picture);
         pulses.Observe(dark);
@@ -585,6 +631,154 @@ static class LiveChecks
         center[0] = 46;
         if (blend.Apply(full, center, pulses)[0] >= 43)
             throw new InvalidDataException("Detail returned abruptly after a pulse.");
+    }
+
+    private static void CheckPulsePixels()
+    {
+        // Replay the 5.6 neighbor case inside a clipped 4 x 1 corner cell.
+        // A one-frame flash, a weaker return, a lasting step and a static pixel.
+        Size size = new(20, 17);
+        LiveSettings settings = LiveSettings.Defaults;
+        PulseCorrection pulse = new(size, settings);
+        byte[] raw = new byte[size.Width * size.Height * 3];
+        byte[] full = new byte[raw.Length];
+        FrameWindow window = new(raw.Length, settings.SmoothingFrames(), settings.PictureDelayFrames());
+        int first = size.Width * size.Height - 4;
+        int start = first * 3;
+        const int rise = 14; // wrap the ring before the event
+        for (int n = 0; n < rise + 14; n++)
+        {
+            Array.Fill(raw, (byte)24);
+            if (n == rise)
+            {
+                raw.AsSpan(start, 3).Fill(252);
+                raw.AsSpan(start + 3, 3).Fill(72);
+            }
+            if (n >= rise)
+                raw.AsSpan(start + 6, 3).Fill(72);
+
+            byte[] picture = window.Input;
+            for (int p = 0; p < raw.Length; p++)
+                picture[p] = (byte)(raw[p] / 2);
+            bool ready = pulse.Observe(raw);
+            byte[]? center = window.Advance(full);
+            if (ready != (center != null))
+                throw new InvalidDataException("Pixel masks drifted from the delayed picture.");
+            if (!ready)
+                continue;
+
+            int t = n - settings.PictureDelayFrames() - rise;
+            if (t is -1 or 0 && (!pulse.HoldsPixel(first) || !pulse.HoldsPixel(first + 1)))
+                throw new InvalidDataException("A local return lost its leading or peak correction.");
+            if (pulse.HoldsPixel(first + 2) || pulse.HoldsPixel(first + 3) || pulse.HoldsPixel(first - 1))
+                throw new InvalidDataException("The pulse mask included unrelated motion or crossed the cell edge.");
+            byte[] output = pulse.Apply(full);
+            if (!output.AsSpan(start + 6, 6).SequenceEqual(full.AsSpan(start + 6, 6)) ||
+                (t == 0 && (output[start] != 16 || output[start + 6] != 30)))
+                throw new InvalidDataException("The flash escaped correction or its neighbor inherited it.");
+        }
+
+        // Two overlapping pulses in one cell. The second returns first. Keep
+        // the filtered input flat to isolate the countdown from later recovery.
+        PulseCorrection overlap = new(new Size(3, 1), settings);
+        byte[] dark = new byte[9], sample = new byte[9];
+        for (int n = 0; n < rise + 14; n++)
+        {
+            Array.Clear(sample);
+            if (n >= rise && n < rise + 3) sample.AsSpan(0, 3).Fill(255);
+            if (n == rise + 1) sample.AsSpan(3, 3).Fill(255);
+            if (!overlap.Observe(sample))
+                continue;
+            int t = n - settings.PictureDelayFrames() - rise;
+            if (overlap.HoldsPixel(0) != (t is >= -1 and <= 3) ||
+                overlap.HoldsPixel(1) != (t is >= 0 and <= 2) || overlap.HoldsPixel(2))
+                throw new InvalidDataException("Overlapping pulses shared an onset, tail or expiry.");
+            overlap.Apply(dark);
+        }
+
+        // The bright pixel changes position without a second rise in the mean.
+        // Both positions must be covered, while the third pixel stays free.
+        PulseCorrection moving = new(new Size(3, 1), settings with { SmoothingSteps = 0, LookaheadSteps = 3 });
+        byte[] left = new byte[9], middle = new byte[9];
+        left.AsSpan(0, 3).Fill(255);
+        middle.AsSpan(3, 3).Fill(255);
+        moving.Observe(dark);
+        moving.Observe(left);
+        moving.Observe(middle);
+        moving.Observe(dark);
+        moving.Apply(dark);
+        moving.Observe(dark);
+        if (!moving.HoldsPixel(0) || !moving.HoldsPixel(1) || moving.HoldsPixel(2) ||
+            moving.Apply(left)[0] != 2)
+            throw new InvalidDataException("A moving pulse lost its starting or intermediate position.");
+        moving.Observe(dark);
+        if (moving.Apply(middle)[3] != 2)
+            throw new InvalidDataException("A moving pulse escaped correction on its second frame.");
+
+        // A short second pulse in the middle must not hide a change of
+        // position by the longer pulse on the frame that follows it.
+        PulseCorrection nested = new(new Size(3, 1), settings with { SmoothingSteps = 0, LookaheadSteps = 3 });
+        byte[] both = new byte[9], right = new byte[9];
+        both.AsSpan(0, 6).Fill(255);
+        right.AsSpan(6, 3).Fill(255);
+        nested.Observe(dark);
+        nested.Observe(left);
+        nested.Observe(both);
+        nested.Observe(right);
+        nested.Apply(dark);
+        nested.Observe(dark);
+        if (nested.HoldsPixel(1) || nested.Apply(left)[0] != 2)
+            throw new InvalidDataException("A nested pulse started early or obscured the initial rise.");
+        nested.Observe(dark);
+        if (nested.Apply(both)[3] != 2)
+            throw new InvalidDataException("A nested pulse escaped correction.");
+        nested.Observe(dark);
+        if (nested.Apply(right)[6] != 2)
+            throw new InvalidDataException("Motion after a nested pulse escaped correction.");
+    }
+
+    private static void CheckPulseMotion()
+    {
+        // The bright band crosses x = 48 on sample one. Supply an identical
+        // 32-level filtered step in each run to isolate the pulse limiter.
+        Size size = new(112, 48);
+        LiveSettings settings = LiveSettings.Defaults with { SmoothingSteps = 0 };
+        int pixel = 24 * size.Width + 48;
+        int FirstStep(int speed, bool flash = false, int width = 24)
+        {
+            PulseCorrection correction = new(size, settings);
+            byte[] raw = new byte[size.Width * size.Height * 3];
+            byte[] picture = new byte[raw.Length];
+            for (int n = 0; n <= settings.PictureDelayFrames() + 1; n++)
+            {
+                Array.Clear(raw);
+                int right = 48 + n * speed;
+                int left = right - width;
+                if (left < size.Width)
+                    for (int y = 0; y < size.Height; y++)
+                        raw.AsSpan(3 * (y * size.Width + left), 3 * Math.Min(width, size.Width - left)).Fill(210);
+                if (flash && n == 3)
+                    raw.AsSpan(3 * (pixel + 2 * speed), 3).Fill(252);
+                if (!correction.Observe(raw))
+                    continue;
+                if (n == settings.PictureDelayFrames())
+                {
+                    correction.Apply(picture);
+                    continue;
+                }
+
+                if (!correction.HoldsPixel(pixel))
+                    throw new InvalidDataException("A moving pixel lost its pulse hold.");
+                picture.AsSpan(pixel * 3, 3).Fill(32);
+                return correction.Apply(picture)[pixel * 3];
+            }
+            throw new InvalidDataException("The moving pulse never reached the delayed picture.");
+        }
+
+        if (FirstStep(6) != 24)
+            throw new InvalidDataException("Steady translation missed the bounded motion step.");
+        if (FirstStep(6, flash: true) != 2 || FirstStep(8) != 2 || FirstStep(7, width: 7) != 2)
+            throw new InvalidDataException("A changing highlight, fast edge or brief pulse lost its original damping.");
     }
 
     private static void CheckLocalRecovery()
@@ -762,7 +956,7 @@ static class LiveChecks
             byte[] dark = new byte[reference.Length];
             byte[] high = new byte[reference.Length];
             for (int y = 16; y < 32; y++)
-                high.AsSpan((y * size.Width + 16) * 3, 16 * 3).Fill(192);
+                high.AsSpan((y * size.Width + 16) * 3, 8 * 3).Fill(192);
             pulses.Observe(dark);
             pulses.Observe(high);
             pulses.Observe(dark);
@@ -781,6 +975,9 @@ static class LiveChecks
                     throw new InvalidDataException("Motion detail was lost or a new color was lifted.");
                 if (t == 5 && result[(20 * size.Width + 20) * 3] != 40)
                     throw new InvalidDataException("Scrolling overrode a confirmed pulse.");
+                int neighbor = (20 * size.Width + 28) * 3;
+                if (t == 5 && result[neighbor] != 40 + (current[neighbor] - 40) * 3 / 8)
+                    throw new InvalidDataException("A nearby pulse erased unrelated scroll detail.");
                 previous = current;
             }
             for (int duplicate = 0; duplicate < 4; duplicate++)
@@ -1088,6 +1285,145 @@ static class LiveChecks
         if (pixels.Max() > 10 || pixels[0] != 10 || pixels[2] != 0 ||
             pixels[^1] != 10 || pixels[^2] != 0 || pixels[^3] != 0 || dark.Max() != 0)
             throw new InvalidDataException("Expected dim blue and red marks without modifying the source.");
+    }
+
+    private static void CheckPulseTiming()
+    {
+        // The clipped final column and row still have real neighbors.
+        Size size = new(33, 33);
+        PulseMap map = new(size, targetFps: 24, lookaheadFrames: 7);
+        PulseTiming timing = new(map, 24);
+        int[] sample = new int[9];
+        PulsePattern At(int cell, int duration)
+        {
+            Array.Clear(sample);
+            sample[cell] = duration;
+            return timing.Measure(sample)[cell];
+        }
+
+        // Two four-frame hops along a diagonal, across a history wrap.
+        for (int i = 0; i <= 8; i++)
+        {
+            PulsePattern mark = At(i, i % 4 == 0 ? 2 : 0);
+            if (mark != (i == 8 ? PulsePattern.Travel : PulsePattern.Unclear))
+                throw new InvalidDataException("Spatial timing lost the diagonal trail or marked it too early.");
+        }
+        for (int i = 0; i < 10; i++) At(0, 0);
+        if (At(8, 2) != PulsePattern.Unclear)
+            throw new InvalidDataException("An expired trail survived the history wrap.");
+
+        timing = new PulseTiming(map, 24);
+        At(2, 1);
+        At(3, 1);
+        if (At(4, 1) != PulsePattern.Unclear)
+            throw new InvalidDataException("Spatial timing crossed a row boundary.");
+        timing = new PulseTiming(map, 24);
+        At(0, 3);
+        At(1, 2);
+        if (At(2, 1) != PulsePattern.Unclear)
+            throw new InvalidDataException("Staggered rises with a common return looked like travel.");
+
+        // Sequential movement can coincide with a broad flash. Preserve both
+        // observations, including the first cells visited in scan order.
+        timing = new PulseTiming(map, 24);
+        At(0, 2);
+        At(1, 2);
+        ReadOnlySpan<PulsePattern> mixed = timing.Measure([0, 2, 2, 0, 3, 2, 0, 0, 0]);
+        if (mixed[2] != (PulsePattern.Travel | PulsePattern.Together) ||
+            mixed[1] != PulsePattern.Together || mixed[4] != PulsePattern.Together ||
+            mixed[5] != PulsePattern.Together || mixed[0] != PulsePattern.Unclear)
+            throw new InvalidDataException("A simultaneous pulse masked travel or leaked across the square.");
+        timing = new PulseTiming(map, 24);
+        if (timing.Measure([2, 2, 0, 2, 4, 0, 0, 0, 0]).ContainsAnyExcept(PulsePattern.Unclear))
+            throw new InvalidDataException("A shared onset alone should not establish synchrony.");
+
+        // A train of stationary flashes offers many equally spaced timestamps.
+        // Picking a different cell from each flash would create a false trail.
+        timing = new PulseTiming(map, 24);
+        for (int n = 0; n < 15; n++)
+        {
+            Array.Fill(sample, n % 3 == 0 ? 1 : 0);
+            PulsePattern expected = n % 3 == 0 ? PulsePattern.Together : PulsePattern.Unclear;
+            if (timing.Measure(sample).ContainsAnyExcept(expected))
+                throw new InvalidDataException("Repeated synchronized flashes looked like travel.");
+        }
+
+        // Exercise real measurement and painting. A one-column band moves
+        // right every sample. The newest column should be cyan, never amber.
+        LiveSettings settings = LiveSettings.Defaults with { LookaheadSteps = 1, Brightness = 4, Color = 0 };
+        PulseMapView view = new(size, settings, spatial: true);
+        byte[] raw = new byte[size.Width * size.Height * 3];
+        view.Render(raw);
+        for (int x = 0; x < size.Width; x += PulseMap.Cell)
+        {
+            Array.Clear(raw);
+            for (int y = 0; y < size.Height; y++)
+                raw.AsSpan((y * size.Width + x) * 3, Math.Min(PulseMap.Cell, size.Width - x) * 3).Fill(192);
+            view.Render(raw);
+        }
+        Array.Clear(raw);
+        byte[] image = view.Render(raw);
+        if (image.Max() > 10 || image[^3] != 10 || image[^2] == 0 || image[^1] != 0 || raw.Max() != 0)
+            throw new InvalidDataException("Expected a dim cyan trail through the clipped corner.");
+
+        view = new PulseMapView(size, settings, spatial: true);
+        view.Render(raw);
+        Array.Fill(raw, (byte)192);
+        view.Render(raw);
+        Array.Clear(raw);
+        image = view.Render(raw);
+        if (image[0] != 0 || image[1] == 0 || image[2] != 10)
+            throw new InvalidDataException("A simultaneous flash should be amber in the timing view.");
+    }
+
+    private static void CheckPulseOverlay()
+    {
+        // Smoothing delays the picture by four samples, but only two can be
+        // used to find a return. Keep the lead-in and tail free of marks.
+        LiveSettings settings = LiveSettings.Defaults with { TargetFps = 25, SmoothingSteps = 4,
+            LookaheadSteps = 2, Brightness = 4, Color = 0 };
+        Size size = new(17, 17);
+        PulseCorrection pulses = new(size, settings);
+        PulseOverlay overlay = new(size, settings);
+        byte[] raw = new byte[size.Width * size.Height * 3];
+        byte[] filtered = new byte[raw.Length];
+        Array.Fill(filtered, (byte)8);
+        for (int n = 0; n < 13; n++)
+        {
+            Array.Fill(raw, n is 3 or 4 ? (byte)255 : (byte)0);
+            if (!pulses.Observe(raw))
+                continue;
+            byte[] picture = pulses.Apply(filtered);
+            byte[] marked = overlay.Render(picture, raw, pulses.PulseFrames, togetherOnly: true);
+            if (picture.AsSpan().ContainsAnyExcept((byte)8))
+                throw new InvalidDataException("Overlay wrote into filter history.");
+            if (n is 7 or 8)
+            {
+                int center = (8 * size.Width + 8) * 3;
+                if (marked[2] <= marked[1] || marked[1] <= marked[0] || marked.Max() > 10 ||
+                    marked[(size.Width + 1) * 3 + 2] != marked[2] ||
+                    marked[^1] != marked[2] || marked[center] != 8)
+                    throw new InvalidDataException("Expected dim amber corners on the two delayed bright samples.");
+            }
+            else if (!ReferenceEquals(marked, picture))
+                throw new InvalidDataException("An overlay appeared outside its pulse interval.");
+        }
+
+        // A hides solitary marks but still needs their timing to identify a
+        // later mixed event. The raw scratch buffer must be fully overwritten.
+        size = new Size(33, 17);
+        overlay = new PulseOverlay(size, LiveSettings.Defaults);
+        filtered = new byte[size.Width * size.Height * 3];
+        raw = new byte[filtered.Length];
+        Array.Fill(raw, (byte)255);
+        if (overlay.Render(filtered, raw, [1, 0, 0, 0, 0, 0], true) != filtered ||
+            overlay.Render(filtered, raw, [0, 1, 0, 0, 0, 0], true) != filtered)
+            throw new InvalidDataException("A solitary mark appeared in the synchronized view.");
+        byte[] mixed = overlay.Render(filtered, raw, [0, 1, 1, 0, 1, 1], true);
+        int violet = 32 * 3;
+        if (mixed.Max() > 56 || mixed[0] != 0 || mixed[violet] <= mixed[violet + 2] ||
+            mixed[violet + 2] <= mixed[violet + 1])
+            throw new InvalidDataException("Lost the mixed event or exposed a raw sample.");
     }
 
     private static void CheckPulseCorrection()

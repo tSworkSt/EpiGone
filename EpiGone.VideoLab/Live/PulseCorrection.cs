@@ -1,69 +1,165 @@
-// The detector sees the latest raw input. The picture for the same tick is already
-// blended around the older frame whose pulse marks have just become available.
+// Observe the raw input before restoring detail. Apply the same per-pixel
+// decisions to the finished, delayed picture after the grid and scroll passes.
 sealed class PulseCorrection
 {
     private readonly Size size;
     private readonly PulseMap map;
-    private readonly int[] remaining, tail;
-    private readonly bool[] recovering, rowHeld;
-    private readonly int radius, releaseStep, riseLimit;
+    private readonly bool[] regionHeld, rowHeld;
+    private readonly int radius, delay, releaseStep, riseLimit, motionLimit;
     private readonly byte[] previous, shown;
-    private int warmup;
+    private long center;
+
+    // One countdown per pixel, shared by its BGR channels. Zero is free, one
+    // means catch-up, the next radius steps cover the blend tail. Higher values
+    // include the lead-in and the pulse itself. At most 60 + 60 + 1 steps.
+    // The countdown fits in seven bits. The top bit records whether every
+    // overlapping hold on this pixel agrees about steady movement.
+    private const int Moving = 128, Countdown = 127;
+    private readonly byte[] holds;
+
+    // Confirmed rises for the delayed picture. Unlike holds, these exclude
+    // early blending and recovery. Consume before the next Observe call.
+    public ReadOnlySpan<int> PulseFrames => map.PulseFrames;
 
     public PulseCorrection(Size size, LiveSettings settings)
     {
         this.size = size;
-        warmup = settings.PictureDelayFrames();
-        map = new PulseMap(size, settings.TargetFps, settings.LookaheadFrames(), warmup);
+        delay = settings.PictureDelayFrames();
+        center = -delay - 1;
+        map = new PulseMap(size, settings.TargetFps, settings.LookaheadFrames(), delay, trackPixels: true);
         radius = settings.SmoothingFrames();
-        remaining = new int[map.RegionCount];
-        tail = new int[map.RegionCount];
-        recovering = new bool[map.RegionCount];
+        regionHeld = new bool[map.RegionCount];
         rowHeld = new bool[map.Rows];
         releaseStep = settings.PulseReleaseStep();
-        // Keep the original one-second grid rate for confirmed pulses even when
-        // the user lets ordinary changes through faster.
+        // Keep the original one-second rate unless steady movement is verified.
         riseLimit = settings.AdaptiveDamping ? releaseStep : 255;
+        motionLimit = settings.DampingStep();
         previous = new byte[checked(size.Width * size.Height * 3)];
         shown = new byte[previous.Length];
+        holds = new byte[previous.Length / 3];
     }
 
-    // Measure every capture while the picture history fills in FFmpeg or FrameWindow.
     public bool Observe(ReadOnlyMemory<byte> raw)
     {
         map.Measure(raw);
-        if (warmup > 0)
-        {
-            warmup--;
+        center++;
+        if (center < 0)
             return false;
-        }
 
-        Array.Clear(rowHeld);
-        for (int region = 0; region < remaining.Length; region++)
-        {
-            if (remaining[region] == 0 && map.PulseFrames[region] == 0)
-                remaining[region] = map.UpcomingPulseFrames(region, radius);
-            if (HoldsRegion(region))
-                rowHeld[region / map.Columns] = true;
-        }
+        // Frame zero has no preceding sample. On the first complete window,
+        // include all confirmed rises that are already touching the blend.
+        if (center > 0)
+            map.ForEachRow(ObserveRow);
         return true;
     }
 
-    // Called after Observe and before Apply advances this frame's correction.
-    public bool HoldsRegion(int region) =>
-        map.PulseFrames[region] > 0 || remaining[region] > 0 || recovering[region];
+    private void ObserveRow(int row)
+    {
+        int lastLead = Math.Min(radius, delay - 1);
+        for (int col = 0; col < map.Columns; col++)
+        {
+            int region = row * map.Columns + col;
+            for (int lead = 0; lead <= lastLead; lead++)
+            {
+                int duration = map.PulseDuration(region, lead);
+                if (duration == 0)
+                    continue;
+
+                // Schedule once, when the rise first enters the blend or the
+                // confirming drop has just arrived. Overlapping rises can select
+                // different pixels in the same cell.
+                if (center > 1 && lead < radius && lead + duration < delay)
+                    continue;
+                MarkPulse(region, col * PulseMap.Cell, row * PulseMap.Cell, lead, duration);
+                regionHeld[region] = rowHeld[row] = true;
+            }
+        }
+    }
+
+    private void MarkPulse(int region, int left, int top, int lead, int duration)
+    {
+        // A separate rise owns its own pixels until it returns. Resume at
+        // that return in case the original flash has moved in the meantime.
+        Span<int> samples = stackalloc int[duration - 1];
+        int count = 0;
+        for (int offset = 1; offset < duration;)
+        {
+            int nested = map.PulseDuration(region, lead + offset);
+            if (nested == 0)
+                samples[count++] = lead + offset;
+            offset += Math.Max(1, nested);
+        }
+
+        ReadOnlySpan<byte> before = map.PixelLevels(lead - 1);
+        ReadOnlySpan<byte> rise = map.PixelLevels(lead);
+        ReadOnlySpan<byte> after = map.PixelLevels(lead + duration);
+        // Brief pulses retain full damping even if a nearby edge moves.
+        PulseMotion motion = motionLimit > riseLimit && duration >= 3
+            ? PulseMotion.Find(size, left, top, before, rise, map.PixelLevels(lead + 1)) : default;
+        // A later flash can already contribute to the centered blend.
+        int verifyThrough = Math.Min(duration + radius, delay - lead);
+        byte untilRelease = checked((byte)(lead + duration + radius + 1));
+        int bottom = Math.Min(top + PulseMap.Cell, size.Height);
+        int width = Math.Min(PulseMap.Cell, size.Width - left);
+        Span<byte> peaks = stackalloc byte[PulseMap.Cell];
+        Span<byte> peakTimes = stackalloc byte[PulseMap.Cell];
+        for (int y = top; y < bottom; y++)
+        {
+            int start = y * size.Width + left;
+            // A bright object can move inside the cell without a second
+            // regional rise. Include every position along that path.
+            rise.Slice(start, width).CopyTo(peaks);
+            peakTimes.Clear();
+            foreach (int sample in samples[..count])
+            {
+                ReadOnlySpan<byte> line = map.PixelLevels(sample).Slice(start, width);
+                for (int x = 0; x < width; x++)
+                {
+                    if (line[x] <= peaks[x])
+                        continue;
+                    peaks[x] = line[x];
+                    peakTimes[x] = (byte)(sample - lead);
+                }
+            }
+
+            for (int x = 0; x < width; x++)
+            {
+                int pixel = start + x;
+                if (!Participates(before[pixel], peaks[x], after[pixel]))
+                    continue;
+                // A quiet frame is returned directly, so shown can be stale.
+                if (holds[pixel] == 0)
+                    previous.AsSpan(pixel * 3, 3).CopyTo(shown.AsSpan(pixel * 3, 3));
+                int prior = holds[pixel];
+                bool moving = motion != default && (prior == 0 || (prior & Moving) != 0) &&
+                    motion.Carries(map, size, lead, verifyThrough, left + x, y, peakTimes[x], peaks[x]);
+                int phase = Math.Max(prior & Countdown, untilRelease);
+                holds[pixel] = (byte)(phase | (moving ? Moving : 0));
+            }
+        }
+    }
+
+    private static bool Participates(byte before, byte peak, byte after)
+    {
+        // Keep even weak excursions that actually reversed. A strong rise can
+        // still be high when another part of the cell returns first.
+        const int strongRise = (int)(PulseMap.Threshold * 255);
+        return peak > before && (peak > after || peak - before >= strongRise);
+    }
+
+    // Read-only between Observe and Apply. Regions are just a fast skip.
+    public bool HoldsRegion(int region) => regionHeld[region];
+    public bool HoldsPixel(int pixel) => holds[pixel] != 0;
 
     public byte[] Apply(byte[] filtered)
     {
         if (filtered.Length != previous.Length)
             throw new ArgumentException("Expected one complete BGR frame.", nameof(filtered));
 
-        // A quiet picture is already ready to present. The caller treats it as read-only.
         bool adjustFrame = rowHeld.AsSpan().Contains(true);
         if (adjustFrame)
             map.ForEachRow(row => ApplyRow(filtered, row));
 
-        // Workers must finish reading the old input before we replace it.
         filtered.CopyTo(previous, 0);
         return adjustFrame ? shown : filtered;
     }
@@ -72,66 +168,68 @@ sealed class PulseCorrection
     {
         int top = row * PulseMap.Cell;
         int bottom = Math.Min(top + PulseMap.Cell, size.Height);
+        int offset = top * size.Width * 3;
+        int length = (bottom - top) * size.Width * 3;
         if (!rowHeld[row])
         {
-            int offset = top * size.Width * 3;
-            int length = (bottom - top) * size.Width * 3;
             filtered.AsSpan(offset, length).CopyTo(shown.AsSpan(offset));
             return;
         }
 
-        ReadOnlySpan<int> durations = map.PulseFrames;
+        rowHeld[row] = false;
         int region = row * map.Columns;
         for (int left = 0; left < size.Width; left += PulseMap.Cell, region++)
         {
-            // Overlapping pulses extend coverage without multiplying the correction.
-            int frames = Math.Max(remaining[region], durations[region]);
-            bool active = frames > 0;
-            bool adjust = active || recovering[region];
-            bool localRecovery = !active && recovering[region] && tail[region] == 0;
-            // Only a recovering cell displayed less than its previous input.
-            // After a quiet frame, shown may still contain an older picture.
-            byte[] lastOutput = recovering[region] ? shown : previous;
-            bool heldBack = false;
-            int bytes = Math.Min(PulseMap.Cell, size.Width - left) * 3;
+            int width = Math.Min(PulseMap.Cell, size.Width - left);
+            bool stillHeld = false;
             for (int y = top; y < bottom; y++)
             {
-                int start = (y * size.Width + left) * 3;
-                if (!adjust)
+                int start = y * size.Width + left;
+                if (!regionHeld[region])
                 {
-                    filtered.AsSpan(start, bytes).CopyTo(shown.AsSpan(start));
+                    filtered.AsSpan(start * 3, width * 3).CopyTo(shown.AsSpan(start * 3, width * 3));
                     continue;
                 }
 
-                for (int pixel = start; pixel < start + bytes; pixel += 3)
+                for (int pixel = start; pixel < start + width; pixel++)
                 {
-                    // Once the pulse and its blend tail have passed, a pixel that
-                    // already caught up can follow new motion. Keep BGR together.
-                    if (localRecovery && lastOutput.AsSpan(pixel, 3).SequenceEqual(previous.AsSpan(pixel, 3)))
-                    {
-                        filtered.AsSpan(pixel, 3).CopyTo(shown.AsSpan(pixel, 3));
-                        continue;
-                    }
-
-                    for (int p = pixel; p < pixel + 3; p++)
-                    {
-                        int change = filtered[p] - previous[p];
-                        // A falling blend can repeat a rounded byte. Wait out that tail
-                        // before releasing on a flat level, or it can create a second rise.
-                        int advance = 0;
-                        if (active)
-                            advance = Math.Clamp(change, 0, riseLimit) / 2;
-                        else if (change > 0 || (change == 0 && tail[region] == 0))
-                            advance = Math.Clamp(change, releaseStep, riseLimit);
-                        shown[p] = (byte)Math.Min(filtered[p], lastOutput[p] + advance);
-                        heldBack |= shown[p] < filtered[p];
-                    }
+                    if (holds[pixel] == 0)
+                        filtered.AsSpan(pixel * 3, 3).CopyTo(shown.AsSpan(pixel * 3, 3));
+                    else
+                        stillHeld |= ApplyPixel(filtered, pixel);
                 }
             }
-            remaining[region] = active ? frames - 1 : 0;
-            // A tail can only influence recovery while a channel is held back.
-            tail[region] = !heldBack ? 0 : active ? radius : Math.Max(0, tail[region] - 1);
-            recovering[region] = heldBack;
+            regionHeld[region] = stillHeld;
+            rowHeld[row] |= stillHeld;
         }
+    }
+
+    private bool ApplyPixel(byte[] filtered, int pixel)
+    {
+        int phase = holds[pixel] & Countdown;
+        int moving = holds[pixel] & Moving;
+        bool active = phase > radius + 1;
+        bool behind = false;
+        int start = pixel * 3;
+        for (int p = start; p < start + 3; p++)
+        {
+            int change = filtered[p] - previous[p];
+            // Repeated levels on a falling blend tail must not start another rise.
+            int advance = 0;
+            if (active)
+            {
+                // Even a matched object gets only part of the filtered rise.
+                advance = moving != 0 ? Math.Clamp(change, 0, motionLimit) * 3 / 4
+                                     : Math.Clamp(change, 0, riseLimit) / 2;
+            }
+            else if (change > 0 || (change == 0 && phase == 1))
+                advance = Math.Clamp(change, releaseStep, riseLimit);
+            shown[p] = (byte)Math.Min(filtered[p], shown[p] + advance);
+            behind |= shown[p] < filtered[p];
+        }
+
+        int next = Math.Max(1, phase - 1);
+        holds[pixel] = next == 1 && !behind ? (byte)0 : (byte)(next | moving);
+        return holds[pixel] != 0;
     }
 }

@@ -23,7 +23,7 @@
     <EnableCompressionInSingleFile Condition="'$(SelfContained)' == 'true'">true</EnableCompressionInSingleFile>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
-    <Version>0.1.0-preview.5.6</Version>
+    <Version>0.1.0-preview.5.8</Version>
   </PropertyGroup>
   <ItemGroup Condition="'$(LivePreview)' == 'true'">
     <Compile Remove="Program.cs;Basics.cs;CorrectionPlan.cs;VideoReader.cs;VideoRenderer.cs" />

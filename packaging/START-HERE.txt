@@ -33,12 +33,31 @@ Controls
 5. Press Ctrl+Shift+F8 to regain control. If the strip shows Alt+Tab,
    switch to EpiGone with Alt+Tab and press T. Confirm the strip says OFF.
 
+Optional diagnostics
+
+   P shows detected pulses. V shows spatial timing with nonzero lookahead.
+   Cyan indicates travel, amber simultaneous changes, violet both and
+   gray uncertain timing. V again returns to the picture. The colors
+   do not change filtering or tell you whether content is safe.
+   C toggles the combined correction mask. Brighter means more change.
+   O toggles spatial marks over the filtered picture. A shows only amber
+   and violet marks or restores all colors. This overlay needs pulse
+   correction and nonzero lookahead. Fast motion can also appear amber.
+   The markers can introduce visible changes.
+
 Performance and limitations
 
 New profiles start at 24 fps, 50% brightness, 40% color, a 40 ms smoothing
 radius and 280 ms pulse lookahead. Choose Defaults and then Apply and save
 to restore this preset. The red range below 280 ms is a tuning guide. At the
 default, some changes may fall outside the lookahead window.
+
+Pulse correction checks individual pixels inside each detected region.
+With the default grid and pulse settings, steady movement can pass more
+quickly in the normal picture. No diagnostic shortcut is needed.
+An incorrect movement match can make brightness changes more visible.
+It can still slow moving objects or miss small, weak or color-only flashes.
+It uses extra memory for brightness history as the lookahead increases.
 
 If the received frame rate is low, reduce Processing resolution.
 High resolutions and long histories need more memory. The picture delay

@@ -23,6 +23,8 @@ Use Windows, the .NET 10 SDK and a recent FFmpeg build with `ffprobe.exe`, `-sta
 
 Run `dotnet run --project EpiGone.VideoLab -- --live` from the repository root. This experiment targets one SDR monitor on Windows 10 version 2004 or newer. It requires FFmpeg with [gdigrab](https://ffmpeg.org/ffmpeg-devices.html#gdigrab), [libplacebo](https://ffmpeg.org/ffmpeg-filters.html#libplacebo), a compatible Vulkan driver and `tmix`. Start with a static desktop. VideoLab opens an opaque topmost window with capture stopped.
 
+Position the window and press **Space**. The normal picture automatically [checks for steady movement](#motion-during-a-pulse) with the default settings. All diagnostic views are optional.
+
 | Key with the mirror focused | Action |
 | --- | --- |
 | Space | Start filtering the region behind the window, or stop and clear the preview |
@@ -30,6 +32,9 @@ Run `dotnet run --project EpiGone.VideoLab -- --live` from the repository root. 
 | C | Toggle between the filtered picture and its [correction mask](#correction-mask) |
 | B | Open the [Bézier contours](#bézier-contours) or toggle them over the mask |
 | P | Toggle the [pulse map](#pulse-map) and the filtered picture |
+| V | Toggle [spatial timing](#spatial-timing) for confirmed pulses and the filtered picture |
+| O | Toggle [spatial markers](#spatial-overlay) over the filtered picture |
+| A | Show only simultaneous events on the overlay, or show all markers again |
 | M | Toggle between the filtered picture and the [change map](#change-map) |
 | Q | Open the [adaptive grid](#adaptive-grid) or toggle its lines on the change map |
 | S or right-click | Open the [live settings](#live-settings) and see the frame rate |
@@ -76,7 +81,7 @@ With both adaptive blending and pulse correction active, FFmpeg sends two pictur
 
 [AdaptiveBlend.cs](Live/AdaptiveBlend.cs) compares each pixel with its previous center sample and with the full blend. Repeated small changes in the same direction gradually restore up to half the difference from the full blend. Stillness and reversals reduce this effect. A single rise and fall from rest cannot activate it. The strongest channel controls all three so they move together.
 
-The experimental detail limit tapers from half to zero between 6% and 16% of the brightness range. A large change immediately restores the full blend at that pixel. With pulse correction enabled, confirmed regions also keep the full blend through recovery. Low-contrast flashes or patterns during motion can still become more visible. This rule cannot reliably distinguish motion from flashing.
+The experimental detail limit tapers from half to zero between 6% and 16% of the brightness range. A large change immediately restores the full blend at that pixel. With pulse correction enabled, pixels selected for correction keep the full blend through recovery. Low-contrast flashes or patterns during motion can still become more visible. This rule cannot reliably distinguish motion from flashing.
 
 ### Follow scrolling
 
@@ -86,7 +91,7 @@ Increasing **Smoothing radius** mixes more positions of moving letters. At 30 fp
 
 [ScrollTracker.cs](Live/ScrollTracker.cs) compares consecutive shader-dimmed center frames. It searches overlapping areas around 64 × 64 tiles for a unique horizontal or vertical shift of up to 16 processing pixels per sample. Three consistent moves start restoring detail. The contribution ramps up to 3/8 of the difference from the aligned center frame. A duplicate capture can retain the match, then continued stillness fades it out.
 
-The tracker checks all three color channels at each proposed match. Unmatched pixels and regions held by pulse correction keep their existing filtering. Tracking runs after the grid for the displayed picture and leaves the grid's own history intact. It keeps the same lookahead, pulse timing and FFmpeg streams. It does cost extra CPU time. Fast, diagonal or ambiguous movement can lose the match. Patterns can be misclassified, and the feature cannot establish viewing safety.
+The tracker checks all three color channels at each proposed match. Unmatched pixels and pixels held by pulse correction keep their existing filtering. Tracking runs after the grid for the displayed picture and leaves the grid's own history intact. It keeps the same lookahead, pulse timing and FFmpeg streams. It does cost extra CPU time. Fast, diagonal or ambiguous movement can lose the match. Patterns can be misclassified, and the feature cannot establish viewing safety.
 
 ### Timing the picture
 
@@ -102,7 +107,7 @@ For a comparison, keep pulse settings fixed and switch between two static tabs w
 
 Press **P** to inspect brightness pulses. Press it again to return to the picture. This experiment runs separately from the filter and makes no corrections. Switching into or out of this view starts a fresh capture. The map stays black while the buffer fills.
 
-[PulseMap.cs](PulseMap.cs) measures the average linear luminance in each fixed 16 × 16 block of processing pixels before the shader and blend. A rise greater than 0.15 on a 0–1 scale starts a search for a drop greater than 0.15 from that level in the same block. Each decision uses the previous sample, the rise and the number of future samples selected by **Pulse lookahead**. Only regional measurements are stored in the ring buffer.
+[PulseMap.cs](PulseMap.cs) measures the average linear luminance in each fixed 16 × 16 block of processing pixels before the shader and blend. A rise greater than 0.15 on a 0–1 scale starts a search for a drop greater than 0.15 from that level in the same block. Each decision uses the previous sample, the rise and the number of future samples selected by **Pulse lookahead**. The **P** diagnostic stores regional measurements only. Its colored squares show where the detector triggered. Use **C** to inspect the actual changes to the picture.
 
 | Mark | Meaning |
 | --- | --- |
@@ -115,6 +120,30 @@ Use **S → Pulse lookahead → 480 ms** to see the full window at normal captur
 
 The detector counts samples at the target FPS, as the live blend does. If capture slows, the same window spans more real time. Motion across a block can look like a pulse. A small highlight can disappear in a block average. The map does not evaluate color returns or determine viewing safety.
 
+### Spatial timing
+
+Press **V** with the mirror focused to see how confirmed brightness pulses line up across cells. Press **V** again to return to the picture. **P** opens the original pulse map. Each switch starts a fresh capture. Both maps use the same lookahead and 400 ms fade. **V** needs a nonzero pulse lookahead, even if pulse correction is off.
+
+| Color in V | What happened |
+| --- | --- |
+| Cyan | Both the rise and the drop traveled along three neighboring cells. Cyan marks the newest cell. |
+| Amber | All four cells in a 2 × 2 square brightened on the same sample and returned within one sample of each other. |
+| Violet | The cell matched both patterns on this sample. |
+| Gray | A pulse was confirmed, but the timing evidence was inconclusive. The first two cells of a moving pattern can appear gray. |
+| Black | No recent confirmed pulse, the buffer is filling, or lookahead is off. |
+
+[PulseTiming.cs](Live/PulseTiming.cs) compares recent pulse durations along horizontal, vertical and diagonal lines. At 24 fps it allows one to four samples per step between cells. The two rise intervals, the two return intervals and neighboring pulse durations must each agree within one sample. If a pair of cells both triggered at the earlier rise, the map rejects that step to avoid mistaking repeated flashes for travel. The history contains one byte per cell per sample. The standalone map and the spatial overlay build this history only while active. Neither adds any frames of delay.
+
+A bright object crossing a dark background can trigger the detector as it enters and leaves each cell. A moving flash can produce the same cyan trail. A small stationary flash can stay gray if it covers only one row. The colors describe timing only. They never change correction strength. Use **C** to inspect the combined correction on the filtered picture.
+
+### Spatial overlay
+
+Press **O** to see small corner marks over the filtered picture. Press **A** to focus on cells that changed together. Amber shows simultaneous changes and violet adds evidence of travel. Press **A** again to restore the other colors, or **O** to close the overlay. Switching between these views and the ordinary picture keeps capture and correction running.
+
+The overlay needs **Pulse correction** and nonzero **Pulse lookahead**. It uses the detector that already drives the delayed picture. [PulseOverlay.cs](Live/PulseOverlay.cs) draws a cell's latest mark from the confirmed rise until the qualifying drop. It leaves out the earlier blend, the recovery and the standalone map's 400 ms fade. It draws on a copy, so markers cannot enter filter history. The markers themselves can introduce visible changes.
+
+Amber describes timing. A steadily lit object moving 32 processing pixels between samples can cross two 16-pixel columns at once and satisfy the same rule as a flash. **A** helps check which part of the picture moved when that happened. **C** separately shows how much the filter changed the picture.
+
 ### Pulse correction
 
 Press **S**, set **Pulse lookahead** to a nonzero duration, check **Pulse correction** and choose **Apply and save**. The option starts enabled on new profiles and works with or without adaptive grid damping. Turning lookahead off disables the correction and keeps your preference. **P** remains an independent diagnostic.
@@ -123,9 +152,25 @@ Press **S**, set **Pulse lookahead** to a nonzero duration, check **Pulse correc
 
 Only a confirmed rise and return triggers a new correction. If the blend already includes that rise and the return is visible in the buffer, correction starts on the early part of the blend. The **P** map still marks the actual rise. Extra buffered samples never extend the allowed time between a rise and its return.
 
-In that 16 × 16 region, the filter passes half of each positive channel step, rounded down. With grid damping enabled, it limits that step to the original one-second grid rate before halving it, independently of the selected grid transition. Overlapping pulses extend the interval. As the blended picture falls, the output waits for it to catch up or follows it downward. A repeated byte level during the blend tail cannot start a second rise. After the tail, a pixel that has caught up in all three channels can follow new motion while its neighbors continue to recover.
+Inside a confirmed **16 × 16** cell, the filter compares each pixel's linear luminance before the rise, at its brightest point during the pulse and at the cell's first qualifying drop. It checks intermediate frames because a flash can move across a cell without causing another rise in the cell average. If a second pulse starts in the same cell, the filter handles that interval separately and resumes tracking the first pulse when the second ends.
 
-Rapid camera cuts can match the detector's rise and drop rule. During fast motion, individual squares can retain older content after the surrounding picture has caught up. A region can remain in recovery while even one channel is still catching up, which also delays detail restoration there. This can outlast the nominal picture delay. Longer lookahead gives the detector more time to see a return only up to the 350 ms search limit. The first picture has no earlier reference. A return outside the buffer cannot trigger early correction.
+The filter selects a pixel if it brightened and then dimmed. A rise of at least 38 levels on the 0–255 linear scale also counts even if that pixel is still bright. This covers cases where one part of a flash returns later than the rest. A strong lasting change may therefore still be slowed.
+
+Each selected pixel keeps its own timing across the lead-in, pulse, smoothing tail and recovery. Overlapping pulses extend the hold only where they overlap. By default the filter passes half of a positive channel step, rounded down. With grid damping enabled, it caps the step at the original one-second grid rate before halving it. A repeated level on a falling tail cannot start a second rise. After the tail, a pixel that has caught up in all three channels can follow new motion. Adaptive blending and scrolling use the same pixel decisions.
+
+This costs one byte per processing pixel for each of the delayed samples plus the current and preceding samples, and one byte per pixel for the countdown. At 1920 × 1080 with a seven-frame delay, that adds about 20 MiB. The history is reused in memory. Turning off pulse correction removes this extra storage.
+
+A rapid camera cut can still look like a pulse. Motion that brightens and then dims inside a detected cell can also be selected. A small flash can escape detection if the cell average changes too little. Subtle changes can disappear when pixel luminance is rounded to a byte. The separate adaptive grid can still leave square trails. The first picture has no earlier reference, and a return outside the buffer cannot trigger early correction.
+
+### Motion during a pulse
+
+The normal picture checks for steady movement when pulse correction is active and the adaptive grid allows a faster transition than the one-second pulse limit. [PulseMotion.cs](Live/PulseMotion.cs) uses the buffered luminance samples. No additional capture or lookahead is needed.
+
+For a confirmed pulse lasting at least three samples, the filter tests 36 positions around the cell. It looks for a displacement of less than eight processing pixels per sample along a horizontal, vertical or diagonal line. The error on the preceding and following pictures must each drop by at least 75% compared with a stationary patch.
+
+For each selected pixel, the filter follows that path from before the rise through the drop and any available smoothing samples that can affect it. If the level stays within eight linear brightness levels of the peak, the pixel can advance by three quarters of its positive step, capped at the grid rate before scaling. An overlapping hold without a match retains the stricter rate. The pixel keeps its smoothing and recovery.
+
+This is a brightness heuristic. Repeated textures or a moving flash can fool it, so some changes can become more visible. Fast or irregular motion can still leave square patches. The colors on the diagnostic maps never grant a faster rate.
 
 ### Change map
 
@@ -206,7 +251,7 @@ Press **S** or right-click the mirror. Adjust the sliders, then choose **Apply a
 | Pulse lookahead | 280 ms | Buffers future samples for pulse correction and the pulse map |
 | Adaptive blending | On | Restores some detail during sustained small changes while retaining the original lookahead |
 | Follow scrolling | On | Restores more contrast on matching strokes during horizontal or vertical scrolling. Requires adaptive blending. |
-| Pulse correction | On | Slows rising channels in regions with a matching drop inside the lookahead window |
+| Pulse correction | On | Slows selected pixels within cells where a rise and drop are confirmed |
 | Processing resolution | 1920 px max | Limits the longer side before filtering. Native processes every captured pixel. |
 | Target FPS | 24 fps | Requests 10–60 desktop captures per second. Higher values increase work and buffer memory. |
 | Adaptive grid damping | On | Limits changes separately in each tile of the filtered picture |

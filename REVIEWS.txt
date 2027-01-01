@@ -20,6 +20,8 @@ Win + Shift + S to make a screenshot closes the app too
 
 so far so good.
 
-Current preview | Written review
+Preview 5.6 | Written review
 
-The written review is not yet ready.
+The program definitely works better than before. While I was watching common live action videos i did not experience any significant interruptions (f.e. the excess of the square masks) and almost everything remained stable.
+
+But in stress tests with animated videos (Lucky Star opening 380p, Caramellagirls - Caramelldansen (Official)) some frames became unidentifiable, due to the excess of square masks. In this version of the program the square masks sometimes correct areas, that should remain unchanged.

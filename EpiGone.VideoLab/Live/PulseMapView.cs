@@ -1,27 +1,31 @@
-// Only the diagnostic view holds a fading trace. Each detector decision is independent.
+// The fading trace is display-only. Timing comparisons use fresh detector events.
 sealed class PulseMapView
 {
     private const int FadeMs = 400;
     private readonly Size size;
     private readonly PulseMap map;
+    private readonly PulseTiming? timing;
     private readonly int ceiling;
     private readonly byte[] pixels;
-    private readonly PulseMark[] trace;
+    private readonly Color[] trace;
     private readonly long[] markedAt;
 
-    public PulseMapView(Size size, LiveSettings settings)
+    public PulseMapView(Size size, LiveSettings settings, bool spatial = false)
     {
         this.size = size;
         map = new PulseMap(size, settings.TargetFps, settings.LookaheadFrames());
+        if (spatial)
+            timing = new PulseTiming(map, settings.TargetFps);
         ceiling = Math.Min(56, 255 * settings.Brightness / 100);
         pixels = new byte[checked(size.Width * size.Height * 3)];
-        trace = new PulseMark[map.RegionCount];
+        trace = new Color[map.RegionCount];
         markedAt = new long[trace.Length];
     }
 
     public byte[] Render(byte[] source)
     {
         ReadOnlySpan<PulseMark> marks = map.Measure(source);
+        ReadOnlySpan<PulsePattern> patterns = timing == null ? default : timing.Measure(map.PulseFrames);
         long now = Environment.TickCount64;
         int region = 0;
         int stride = size.Width * 3;
@@ -31,9 +35,10 @@ sealed class PulseMapView
             Span<byte> line = pixels.AsSpan(top * stride, stride);
             for (int x = 0; x < size.Width; x += PulseMap.Cell, region++)
             {
-                if (marks[region] != PulseMark.None)
+                PulseMark mark = marks[region];
+                if (timing == null ? mark != PulseMark.None : mark == PulseMark.Pulse)
                 {
-                    trace[region] = marks[region];
+                    trace[region] = timing == null ? PulseColor(mark) : PatternColor(patterns[region]);
                     markedAt[region] = now;
                 }
                 long remaining = Math.Max(0, FadeMs - (now - markedAt[region]));
@@ -47,16 +52,31 @@ sealed class PulseMapView
         return pixels;
     }
 
-    private static void Paint(Span<byte> row, PulseMark mark, byte level)
+    private static Color PulseColor(PulseMark mark) => mark switch
     {
-        if (level == 0 || mark == PulseMark.None)
+        PulseMark.Candidate => Color.FromArgb(255, 170, 0),
+        PulseMark.Sustained => Color.FromArgb(0, 85, 255),
+        _ => Color.Red
+    };
+
+    internal static Color PatternColor(PulsePattern pattern) => pattern switch
+    {
+        PulsePattern.Travel => Color.FromArgb(0, 220, 255),
+        PulsePattern.Together => Color.FromArgb(255, 170, 0),
+        PulsePattern.Travel | PulsePattern.Together => Color.FromArgb(220, 88, 255),
+        _ => Color.Gray
+    };
+
+    private static void Paint(Span<byte> row, Color ink, byte level)
+    {
+        if (level == 0 || ink.IsEmpty)
         {
             row.Clear();
             return;
         }
-        byte blue = mark == PulseMark.Sustained ? level : (byte)0;
-        byte green = mark == PulseMark.Candidate ? (byte)(level * 2 / 3) : (byte)(blue / 3);
-        byte red = mark == PulseMark.Sustained ? (byte)0 : level;
+        byte blue = (byte)(level * ink.B / 255);
+        byte green = (byte)(level * ink.G / 255);
+        byte red = (byte)(level * ink.R / 255);
         for (int p = 0; p < row.Length; p += 3)
             (row[p], row[p + 1], row[p + 2]) = (blue, green, red);
     }

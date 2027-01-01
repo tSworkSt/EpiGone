@@ -59,6 +59,7 @@ static class LiveCapture
         PulseCorrection? pulses = diagnostic == null && settings.UsesPulseCorrection()
             ? new PulseCorrection(output, settings) : null;
         CorrectionMaskView? mask = null;
+        PulseOverlay? overlay = null;
         ProcessStartInfo start = FFmpeg.CreateStartInfo([
             "-f", "gdigrab", "-framerate", settings.TargetFps.ToString(CultureInfo.InvariantCulture),
             "-draw_mouse", "0", "-fpsprobesize", "0", "-probesize", "32",
@@ -121,6 +122,16 @@ static class LiveCapture
                     display = pulses.Apply(display);
                 // Keep advancing the real picture even while the mask is visible.
                 LiveView view = getView();
+                if (pulses != null && view is LiveView.Overlay or LiveView.Together)
+                {
+                    // Observe has finished with the raw buffer. Reuse it only
+                    // after copying the entire filtered picture over its contents.
+                    overlay ??= new PulseOverlay(output, settings);
+                    display = overlay.Render(display, raw, pulses.PulseFrames, view == LiveView.Together);
+                }
+                else
+                    overlay = null; // No old trails when the overlay is reopened.
+
                 if (diagnostic == null && view is LiveView.Mask or LiveView.Contours)
                 {
                     mask ??= new CorrectionMaskView(output, settings.Brightness);

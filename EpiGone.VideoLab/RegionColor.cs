@@ -30,12 +30,16 @@ readonly record struct RegionColor(double Luminance, double U, double V)
         return FromLinear(r, g, b, area.Width * area.Height);
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static double LinearLuminance(double r, double g, double b) =>
+        0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
+
     // A single sample or a sum of linear samples. The count cancels out in the two ratios.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static RegionColor FromLinear(double r, double g, double b, int count = 1)
     {
         double X = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b;
-        double Y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b;
+        double Y = LinearLuminance(r, g, b);
         double Z = 0.0193339 * r + 0.1191920 * g + 0.9503041 * b;
         double denominator = X + 15 * Y + 3 * Z;
         if (denominator == 0)

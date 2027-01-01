@@ -1,12 +1,12 @@
 enum PulseMark : byte { None, Candidate, Pulse, Sustained }
 
-// Keep fixed regions aligned across time. The ring stores one luminance per region,
-// never a copy of the desktop or the colored diagnostic.
+// The detector uses full-precision cell averages. Only live correction also
+// requests a byte of linear luminance per pixel to localize confirmed pulses.
 sealed class PulseMap
 {
     public const int Cell = 16;
     public const int MaxPulseMs = 350;
-    private const double Threshold = 0.15;
+    internal const double Threshold = 0.15;
     private static readonly ParallelOptions Workers = new()
     {
         MaxDegreeOfParallelism = Math.Min(6, Environment.ProcessorCount)
@@ -14,6 +14,7 @@ sealed class PulseMap
     private readonly Size size;
     private readonly double[] linear = new double[256];
     private readonly double[][] window;
+    private readonly byte[][]? pixels;
     private readonly PulseMark[] marks;
     private readonly int[] pulseFrames;
     private readonly int searchFrames;
@@ -23,14 +24,16 @@ sealed class PulseMap
     public int RegionCount => marks.Length;
     public int Columns { get; }
     public int Rows { get; }
+    internal static int Cells(int length) => (length + Cell - 1) / Cell;
     // Number of frames from the rise up to, but excluding, its qualifying drop.
     public ReadOnlySpan<int> PulseFrames => pulseFrames;
 
-    public PulseMap(Size size, int targetFps, int lookaheadFrames, int? delayFrames = null)
+    public PulseMap(Size size, int targetFps, int lookaheadFrames, int? delayFrames = null,
+        bool trackPixels = false)
     {
         this.size = size;
-        Columns = (size.Width + Cell - 1) / Cell;
-        Rows = (size.Height + Cell - 1) / Cell;
+        Columns = Cells(size.Width);
+        Rows = Cells(size.Height);
         marks = new PulseMark[Columns * Rows];
         pulseFrames = new int[marks.Length];
         for (int i = 0; i < linear.Length; i++)
@@ -45,6 +48,8 @@ sealed class PulseMap
         if (delay < lookaheadFrames)
             throw new ArgumentOutOfRangeException(nameof(delayFrames));
         window = new double[delay + 2][]; // previous, current, then future frames
+        if (trackPixels)
+            pixels = new byte[window.Length][];
         for (int i = 0; i < window.Length; i++)
             window[i] = new double[marks.Length];
     }
@@ -57,7 +62,8 @@ sealed class PulseMap
 
         // Each worker reads its own span. Finish every row before advancing the ring.
         double[] levels = window[next];
-        ForEachRow(row => MeasureRow(bgr.Span, levels, row));
+        byte[]? plane = pixels == null ? null : pixels[next] ??= new byte[checked(size.Width * size.Height)];
+        ForEachRow(row => MeasureRow(bgr.Span, levels, plane, row));
         next = (next + 1) % window.Length;
         if (filled < window.Length)
             filled++;
@@ -79,30 +85,29 @@ sealed class PulseMap
         return marks;
     }
 
-    // A centered blend can brighten before a rise. Use samples already buffered
-    // for smoothing, but give each rise only the selected time to return.
-    public int UpcomingPulseFrames(int region, int radius)
+    // Lead is relative to the delayed picture. The same rise can become visible
+    // inside the smoothing window before its center reaches the screen.
+    internal int PulseDuration(int region, int lead)
     {
-        if (filled < window.Length)
+        if (lead == 0)
+            return pulseFrames[region];
+        int available = window.Length - 2 - lead;
+        if (filled < window.Length || available <= 0)
             return 0;
 
-        int current = (next + 1) % window.Length;
-        int buffered = window.Length - 2;
-        int last = Math.Min(radius, buffered - 1);
-        for (int lead = 1; lead <= last; lead++)
-        {
-            int future = (current + 1) % window.Length;
-            double peak = window[future][region];
-            if (peak - window[current][region] > Threshold)
-            {
-                int available = Math.Min(searchFrames, buffered - lead);
-                int duration = FindReturn(future, region, peak, available);
-                if (duration > 0)
-                    return lead + duration;
-            }
-            current = future;
-        }
-        return 0;
+        int before = (next + lead) % window.Length;
+        int rise = (before + 1) % window.Length;
+        double peak = window[rise][region];
+        return peak - window[before][region] > Threshold
+            ? FindReturn(rise, region, peak, Math.Min(searchFrames, available)) : 0;
+    }
+
+    // Only read while the current observation is complete and before the next write.
+    internal ReadOnlySpan<byte> PixelLevels(int offset)
+    {
+        if (pixels == null)
+            throw new InvalidOperationException("The diagnostic pulse map stores only cell averages.");
+        return pixels[(next + 1 + offset) % window.Length];
     }
 
     private int FindReturn(int current, int region, double peak, int available)
@@ -128,7 +133,7 @@ sealed class PulseMap
         Parallel.For(0, Rows, Workers, work);
     }
 
-    private void MeasureRow(ReadOnlySpan<byte> bgr, double[] levels, int row)
+    private void MeasureRow(ReadOnlySpan<byte> bgr, double[] levels, byte[]? plane, int row)
     {
         int top = row * Cell;
         int region = row * Columns;
@@ -139,12 +144,16 @@ sealed class PulseMap
             double r = 0, g = 0, b = 0;
             for (int y = top; y < top + height; y++)
             {
-                int start = (y * size.Width + left) * 3;
+                int pixel = y * size.Width + left;
+                int start = pixel * 3;
                 for (int p = start; p < start + width * 3; p += 3)
                 {
-                    b += linear[bgr[p]];
-                    g += linear[bgr[p + 1]];
-                    r += linear[bgr[p + 2]];
+                    double blue = linear[bgr[p]], green = linear[bgr[p + 1]], red = linear[bgr[p + 2]];
+                    b += blue;
+                    g += green;
+                    r += red;
+                    if (plane != null)
+                        plane[pixel++] = (byte)(255 * RegionColor.LinearLuminance(red, green, blue) + 0.5);
                 }
             }
             levels[region++] = RegionColor.FromLinear(r, g, b, width * height).Luminance;

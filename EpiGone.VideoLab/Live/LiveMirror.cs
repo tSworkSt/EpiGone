@@ -2,13 +2,14 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 
-enum LiveView { Picture, Changes, Grid, Pulses, Mask, Contours }
+enum LiveView { Picture, Changes, Grid, Pulses, Spatial, Overlay, Together, Mask, Contours }
 
 sealed partial class LiveMirror : Form
 {
     private const uint ExcludeFromCapture = 0x11;
     private const int WsExTransparent = 0x20;
-    private const string LiveTitle = "EpiGone  /  Live     •     P   Pulses     •     C   Mask     •     B   Curves     •     M   Map     •     Q   Grid     •     S   Settings";
+    private static readonly string LiveTitle = $"EpiGone  /  Live   {Application.ProductVersion.Split('+')[0]}   •   Space   Start / stop   •   S   Settings   •   O   Overlay";
+    private const string SpatialLegend = "Cyan travel    Amber together    Violet both    Gray unclear";
     private const string MapTitle = "Change map   /   Q   Show grid     •     M   Live     •     Amber +   Cyan −   Violet color";
     private const string GridTitle = "Adaptive grid   /   Q   Hide grid     •     M   Live     •     Amber +   Cyan −   Violet color";
     private readonly string settingsPath;
@@ -22,6 +23,14 @@ sealed partial class LiveMirror : Form
     private bool live, dragging, closing;
     private volatile LiveView view;
     private bool ShowingChanges => view is LiveView.Changes or LiveView.Grid;
+    private bool ShowingPulses => view is LiveView.Pulses or LiveView.Spatial;
+    private bool ShowingOverlay => view is LiveView.Overlay or LiveView.Together;
+    private string SpatialHint => settings.LookaheadSteps == 0 ? "S   Set pulse lookahead above zero" : SpatialLegend;
+    private string OverlayHint => !settings.UsesPulseCorrection()
+        ? "S   Enable pulse correction and nonzero lookahead"
+        : view == LiveView.Together
+            ? "A   Show all   •   Amber together    Violet also traveling"
+            : $"A   Together only   •   {SpatialLegend}";
     private bool Correcting => settings.UsesAdaptiveBlending() || settings.AdaptiveDamping || settings.UsesPulseCorrection();
     private ChangeMapView? activeMap;
     private string status = "Stopped   •   Position this window over the area to filter";
@@ -118,6 +127,15 @@ sealed partial class LiveMirror : Form
             case Keys.P:
                 SelectView(view == LiveView.Pulses ? LiveView.Picture : LiveView.Pulses);
                 break;
+            case Keys.V:
+                SelectView(view == LiveView.Spatial ? LiveView.Picture : LiveView.Spatial);
+                break;
+            case Keys.O:
+                SelectView(ShowingOverlay ? LiveView.Picture : LiveView.Overlay);
+                break;
+            case Keys.A:
+                SelectView(view == LiveView.Together ? LiveView.Overlay : LiveView.Together);
+                break;
             case Keys.M:
                 SelectView(ShowingChanges ? LiveView.Picture : LiveView.Changes);
                 break;
@@ -150,12 +168,12 @@ sealed partial class LiveMirror : Form
     {
         RestoreInput();
         bool wasRaw = ShowingChanges;
-        bool wasPulses = view == LiveView.Pulses;
+        bool wasPulses = ShowingPulses;
         view = next;
         UpdateTitle();
 
-        // The pulse map owns a separate history. M/Q can still share theirs.
-        if (wasRaw != ShowingChanges || wasPulses != (view == LiveView.Pulses))
+        // P and V each start with an empty trace. M/Q can share their history.
+        if (wasRaw != ShowingChanges || wasPulses || ShowingPulses)
         {
             RefreshCapture();
             return;
@@ -172,6 +190,8 @@ sealed partial class LiveMirror : Form
             LiveView.Changes => MapTitle,
             LiveView.Grid => GridTitle,
             LiveView.Pulses => $"Pulse map   /   P   Live   •   ~{settings.PulseMapDelayMs()} ms   •   Amber ?   Red pulse   Blue held",
+            LiveView.Spatial => $"Spatial timing   /   V   Live   •   {SpatialHint}",
+            LiveView.Overlay or LiveView.Together => $"Spatial overlay   /   O   Live   •   {OverlayHint}",
             LiveView.Mask or LiveView.Contours when !Correcting =>
                 "Correction mask   /   Damping off     •     S   Enable adaptive blending, grid or pulses     •     C   Live",
             LiveView.Mask => "Correction mask   /   B   Show curves     •     C   Live     •     Lighter   Larger change",
@@ -237,7 +257,7 @@ sealed partial class LiveMirror : Form
         pictureBounds = Rectangle.Empty;
         status = view switch
         {
-            LiveView.Pulses => "Filling the pulse buffer…",
+            LiveView.Pulses or LiveView.Spatial => "Filling the pulse buffer…",
             LiveView.Changes or LiveView.Grid => "Starting the change map…",
             _ => "Filling the frame buffer…"
         };
@@ -262,8 +282,8 @@ sealed partial class LiveMirror : Form
                 activeMap = new ChangeMapView(size, current.Brightness) { ShowGrid = view == LiveView.Grid };
                 diagnostic = activeMap.Render;
             }
-            else if (view == LiveView.Pulses)
-                diagnostic = new PulseMapView(size, current).Render;
+            else if (ShowingPulses)
+                diagnostic = new PulseMapView(size, current, spatial: view == LiveView.Spatial).Render;
             pictureBounds = new Rectangle(PointToClient(source.Location), source.Size);
             using Bitmap buffer = new(size.Width, size.Height, PixelFormat.Format24bppRgb);
             await Task.Run(() => LiveCapture.ReadAsync(source, current, diagnostic, () => view,
@@ -366,6 +386,8 @@ sealed partial class LiveMirror : Form
             {
                 LiveView.Changes or LiveView.Grid => "Amber rise    Cyan fall    Violet color change",
                 LiveView.Pulses => $"Amber incomplete    Red pulse    Blue sustained    Lookahead ~{settings.PulseMapDelayMs()} ms",
+                LiveView.Spatial => SpatialHint,
+                LiveView.Overlay or LiveView.Together => OverlayHint,
                 LiveView.Mask or LiveView.Contours when !Correcting => "Damping off    S   Enable adaptive blending, grid or pulses",
                 LiveView.Mask => "Black   No correction    Lighter gray   Larger change",
                 LiveView.Contours => "Cyan   Correction boundary    B   Hide curves    C   Live",
@@ -375,6 +397,8 @@ sealed partial class LiveMirror : Form
             {
                 LiveView.Grid => "Adaptive grid",
                 LiveView.Pulses => "Pulse map",
+                LiveView.Spatial => "Spatial timing",
+                LiveView.Overlay or LiveView.Together => "Spatial overlay",
                 LiveView.Changes => "Change map",
                 LiveView.Mask => "Correction mask",
                 LiveView.Contours => "Bézier contours",
@@ -384,12 +408,29 @@ sealed partial class LiveMirror : Form
             };
             TextRenderer.DrawText(e.Graphics, $"{name}   /   {status}\n" +
                 $"{details}    Target {settings.TargetFps} fps\n\n" +
-                "P   Pulses    C   Mask    B   Curves    M   Map    Q   Grid    S   Settings    Space   Start / stop    F11   Fullscreen    Esc   Exit\n" +
+                "Space   Start / stop    S   Settings    T   Click-through    F11   Fullscreen    Esc   Exit\n" +
+                "O   Optional overlay    V   Spatial map    C   Correction mask\n" +
                 "Experimental. Flashes can remain. Moving or closing reveals the desktop.",
                 Font, ClientRectangle, ForeColor, TextFormatFlags.HorizontalCenter |
                 TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
         }
         DrawInputStatus(e.Graphics);
+        if (ShowingOverlay && picture != null)
+            DrawOverlayStatus(e.Graphics);
+    }
+
+    // Keep the indicator next to the input strip even between events.
+    private void DrawOverlayStatus(Graphics graphics)
+    {
+        string label = !settings.UsesPulseCorrection() ? OverlayHint :
+            view == LiveView.Together ? "Together only   ·   A   All   ·   O   Off" :
+            "Overlay on   ·   O   Off   ·   A   Together only";
+        int level = Math.Min(56, settings.Brightness * 255 / 100);
+        int pad = LogicalToDeviceUnits(4);
+        int bottom = ClientSize.Height - LogicalToDeviceUnits(34);
+        Rectangle box = new(pad, bottom - Font.Height, ClientSize.Width - 2 * pad, Font.Height);
+        TextRenderer.DrawText(graphics, label, Font, box, Color.FromArgb(level, level, level), Color.Black,
+            TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
