@@ -1,6 +1,6 @@
 # EpiGone
 
-A program designed to (hopefully and in the future) provide people with high sensitivity to flashes, spikes, and rough transitions finally use their computers to the full extent. Originally supposed to be a project for my friend, but now—I believe it can be useful to a much wider variety of people. 💚
+A program designed to (hopefully and in the future) provide people with high sensitivity to flashes, spikes, and rough transitions an ability to finally use their computers to the full extent. Originally supposed to be a project for my friend, but now—I believe it can be useful to a much wider variety of people. 💚
 
 I wish I could actually get this program through clinical trials or whatever works. Also, completely free! (But not free for corporations to steal my idea and code)
 
