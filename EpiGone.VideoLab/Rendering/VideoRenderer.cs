@@ -57,7 +57,7 @@ static class VideoRenderer
             bool strict = mode == RenderMode.Strict;
             if (mode != RenderMode.Baseline)
             {
-                string matrix = await FFmpeg.ReadMatrixAsync(input, stop.Token);
+                string matrix = await VideoReader.ReadMatrixAsync(input, stop.Token);
                 Console.WriteLine("Experimental corrections can leave or introduce visible pulses.");
                 Console.WriteLine($"Analyzing brightness and color (rise {threshold}, window {maxPulseMs} ms)...");
                 bool hasCorrections = CorrectionPlan.Write(input, work.FullName, threshold, maxPulseMs, stop.Token);

@@ -14,7 +14,7 @@
     <None Update="Live/Dampen.glsl" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <!-- The shareable preview opens the stopped mirror. The normal CLI keeps its demo. -->
+  <!-- The Windows preview has its own startup and ships without file rendering. -->
   <PropertyGroup Condition="'$(LivePreview)' == 'true'">
     <AssemblyName>EpiGone.Live</AssemblyName>
     <OutputType>WinExe</OutputType>
@@ -23,10 +23,10 @@
     <EnableCompressionInSingleFile Condition="'$(SelfContained)' == 'true'">true</EnableCompressionInSingleFile>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>
-    <Version>0.1.0-preview.5.8</Version>
+    <Version>0.1.0-preview.5.11</Version>
   </PropertyGroup>
   <ItemGroup Condition="'$(LivePreview)' == 'true'">
-    <Compile Remove="Program.cs;Basics.cs;CorrectionPlan.cs;VideoReader.cs;VideoRenderer.cs" />
+    <Compile Remove="Program.cs;Rendering/**/*.cs" />
     <EmbeddedResource Include="Live/Dampen.glsl" LogicalName="Dampen.glsl" />
   </ItemGroup>
 

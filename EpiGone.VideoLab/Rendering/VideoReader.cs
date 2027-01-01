@@ -1,30 +1,50 @@
 using System.Diagnostics;
 using System.Drawing;
 
-// FFmpeg handles decoding. The caller only sees a timestamp and a small bitmap.
+// The renderer aligns each mask with the original presentation timestamp.
 static class VideoReader
 {
-    // At 10 frames/sec these are a 100 ms pulse, a 300 ms pulse and a lasting change.
-    private const string Demo =
-        "color=0x303030:s=320x180:r=10:d=4," +
-        "drawbox=0:0:160:90:0xC0C0C0:fill:enable='eq(n,5)'," +
-        "drawbox=160:90:160:90:0xC0C0C0:fill:enable='between(n,15,17)'," +
-        "drawbox=160:0:160:90:0xC0C0C0:fill:enable='gte(n,25)'";
-
-    public static IEnumerable<(int TimeMs, Bitmap Image)> Read(string? path,
-        bool preserveStart = false, CancellationToken cancellation = default)
+    public static async Task<string> ReadMatrixAsync(string input, CancellationToken stop)
     {
-        if (path != null && !File.Exists(path))
-            throw new FileNotFoundException($"Cannot find the video at {path}");
+        string directory = Path.GetDirectoryName(FFmpeg.FindExecutable()) ?? "";
+        ProcessStartInfo start = new(Path.Combine(directory, "ffprobe.exe"), [
+            "-v", "error", "-protocol_whitelist", "file,pipe", "-select_streams", "V:0",
+            "-show_entries", "stream=color_space,color_transfer,color_range", "-of", "default=nw=1", input
+        ])
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true
+        };
+        using Process probe = Process.Start(start)!;
+        try
+        {
+            string metadata = await probe.StandardOutput.ReadToEndAsync(stop);
+            await probe.WaitForExitAsync(stop);
+            if (probe.ExitCode != 0)
+                throw new InvalidDataException("FFprobe could not inspect the input video.");
 
-        string[] input = path == null
-            ? ["-f", "lavfi", "-i", Demo]
-            : ["-protocol_whitelist", "file,pipe", "-i", Path.GetFullPath(path)];
+            string matrix = "unknown";
+            foreach (string line in metadata.Split('\n', StringSplitOptions.TrimEntries))
+            {
+                if (line is "color_transfer=smpte2084" or "color_transfer=arib-std-b67" or "color_range=pc")
+                    throw new InvalidDataException("Correction currently requires limited-range SDR input.");
+                if (line.StartsWith("color_space=", StringComparison.Ordinal))
+                    matrix = line["color_space=".Length..];
+            }
+            return matrix;
+        }
+        finally
+        {
+            if (!probe.HasExited)
+                probe.Kill();
+        }
+    }
 
+    public static IEnumerable<(int TimeMs, Bitmap Image)> Read(string input, CancellationToken cancellation)
+    {
         // Each bitmap goes to stdout. Its presentation time in ms and byte count go to stderr.
         ProcessStartInfo start = FFmpeg.CreateStartInfo([
-            .. input,
-            "-map", "0:V:0", "-vf", (preserveStart ? "" : "setpts=PTS-STARTPTS,") + "scale=96:54:flags=area",
+            "-protocol_whitelist", "file,pipe", "-i", input,
+            "-map", "0:V:0", "-vf", "scale=96:54:flags=area",
             "-fps_mode", "passthrough", "-enc_time_base", "1:1000",
             "-c:v", "bmp", "-pix_fmt", "bgr24",
             "-stats_mux_pre", "pipe:2", "-stats_mux_pre_fmt", "{pts} {size}",
@@ -52,7 +72,7 @@ static class VideoReader
                 using Bitmap image = new(data);
                 lastTimeMs = timeMs;
 
-                // Only valid for this iteration. The queue keeps measurements, never this bitmap.
+                // The caller must finish measuring before advancing to the next bitmap.
                 yield return (timeMs, image);
             }
 

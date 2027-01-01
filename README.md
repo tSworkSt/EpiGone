@@ -10,47 +10,31 @@ I wish I could actually get this program through clinical trials or whatever wor
 >
 > Codex drafted the project overview below, the “Get started” section, and the VideoLab README.
 
-A Windows prototype for controlling loud audio and reducing brief brightness and color changes in local videos. The two parts currently run as separate .NET 10 console projects.
+**EpiGone Live** filters the part of your desktop behind a movable window. It dims the picture, smooths movement and looks ahead for brief brightness spikes. The rest of the desktop and your audio stay unchanged.
 
-| Project | What works today |
-| --- | --- |
-| [EpiGone](EpiGone/Program.cs) | Controls a LoudMax limiter through Equalizer APO. |
-| [VideoLab](EpiGone.VideoLab/README.md) | Scans a video, renders corrected MKVs or filters the desktop region behind a movable window. |
+**Flashes can still get through, and filtering can introduce new changes.** Moving, minimizing or closing the window can expose the original picture. Start on a still desktop and pause playback before switching apps.
 
 ## Get started
 
-Install the .NET 10 SDK on Windows. From the repository root, build both projects with `dotnet build EpiGone.slnx`.
+For the Windows x64 preview, check [Releases](https://github.com/tSworkSt/EpiGone/releases). Extract the Live ZIP and open `EpiGone.Live.exe`. You’ll need Windows 10 version 2004 or newer, an SDR display and a Vulkan-capable graphics driver. The preview can help set up FFmpeg.
 
-### Video analysis and rendering
+1. Position the stopped window over the area you want to filter.
+2. Press **Space** to start or stop. Press **S** for settings and **F11** for fullscreen.
+3. Press **T** to click through the picture. The lower-left corner shows how to regain control. Clicks take effect immediately, even when the picture lags.
 
-Install a recent FFmpeg build with FFprobe, `-stats_mux_pre`, `fsync`, `scale` with reference dimensions, `lut2` and FFV1 support. Put `ffmpeg.exe` on your PATH or set `EPIGONE_FFMPEG` to its full path. The first command analyzes a four-second demo in memory. The second scans a local clip. The last two render separate files with standard and maximum damping.
+To run from source, install the .NET 10 SDK, [set up FFmpeg](EpiGone.VideoLab/README.md#local-ffmpeg-setup) and run this from the repository root.
 
 ```powershell
-dotnet run --project EpiGone.VideoLab
-dotnet run --project EpiGone.VideoLab -- "clip.mp4" --threshold 0.15
-dotnet run --project EpiGone.VideoLab -- --render "clip.mp4" "render.mkv"
-dotnet run --project EpiGone.VideoLab -- --render "clip.mp4" "strict.mkv" --strict
+dotnet run -c Release --project EpiGone.VideoLab
 ```
 
-The scanner measures brightness in four regions. It looks for a sudden rise followed by a drop within 350 ms. Small patches and changes in color can go undetected. A scan cannot establish viewing safety.
-
-The renderer checks 48 regions in a first pass. It dims brief peaks and reduces saturation around rapid color reversals in a second pass. Append `--baseline` for the unfiltered version. FFV1 files can be large.
-
-[Strict mode](EpiGone.VideoLab/README.md#maximum-damping) starts at clarity 0. It also darkens, desaturates and blends the entire video at 25 fps, including lasting cuts. Clarity stays fixed unless you choose a different level for a new render.
-
-**Corrected videos can still contain flashes and the filter can introduce new changes.** See [the render notes](EpiGone.VideoLab/README.md#render-a-new-file) for supported formats, limitations and verification.
-
-Run `dotnet run --project EpiGone.VideoLab -- --live` for the experimental [live region](EpiGone.VideoLab/README.md#live-desktop-mirror). Position and resize the window over the area you want to filter. Space starts or stops capture and Esc exits. Press **S** or right-click for [live settings](EpiGone.VideoLab/README.md#live-settings). New profiles use [adaptive grid damping](EpiGone.VideoLab/README.md#adaptive-grid-damping) to limit changes locally after the shader and frame blend.
-
-[Pulse correction](EpiGone.VideoLab/README.md#pulse-correction) starts enabled for new profiles. It slows local brightness rises when a drop is already visible in the lookahead window. Press **C** to inspect the combined [correction mask](EpiGone.VideoLab/README.md#correction-mask). **B** toggles cyan [Bézier contours](EpiGone.VideoLab/README.md#bézier-contours) around corrected areas.
-
-Press **P** for the [pulse map](EpiGone.VideoLab/README.md#pulse-map). It uses lookahead to classify local brightness rises without changing the filter. **M** toggles the [change map](EpiGone.VideoLab/README.md#change-map) for inspecting local brightness and color changes in the input. **Q** shows the [adaptive grid](EpiGone.VideoLab/README.md#adaptive-grid) over that map.
+See the [VideoLab guide](EpiGone.VideoLab/README.md) for settings, troubleshooting and developer tools. To save a filtered copy of a video, use the separate [MKV renderer](EpiGone.VideoLab/README.md#render-a-new-file).
 
 ### Audio limiter
 
-Install Equalizer APO and the LoudMax VST2 plugin. When adding a new limiter entry, EpiGone expects `C:\Program Files\VSTPlugins\LoudMax\LoudMax64.dll`.
+Audio limiting is planned for a future version of EpiGone Live. For now, the [audio tool](EpiGone/Program.cs) runs separately. It requires Equalizer APO and the LoudMax VST2 plugin at `C:\Program Files\VSTPlugins\LoudMax\LoudMax64.dll` for a new entry.
 
-Run `dotnet run --project EpiGone`. Enter `apo` to check the configuration. It asks before creating `epigone.txt` or including it in Equalizer APO's `config.txt`. Once configured, limiter commands edit the active configuration.
+Run `dotnet run --project EpiGone` and enter `apo`. The tool asks before creating `epigone.txt` or including it in Equalizer APO’s `config.txt`. Limiter commands edit the active configuration.
 
 | Command | Action |
 | --- | --- |

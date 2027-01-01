@@ -15,6 +15,7 @@ sealed class PulseCorrection
     // The countdown fits in seven bits. The top bit records whether every
     // overlapping hold on this pixel agrees about steady movement.
     private const int Moving = 128, Countdown = 127;
+    private const int Threshold = (int)(PulseMap.Threshold * 255);
     private readonly byte[] holds;
 
     // Confirmed rises for the delayed picture. Unlike holds, these exclude
@@ -93,9 +94,16 @@ sealed class PulseCorrection
         ReadOnlySpan<byte> before = map.PixelLevels(lead - 1);
         ReadOnlySpan<byte> rise = map.PixelLevels(lead);
         ReadOnlySpan<byte> after = map.PixelLevels(lead + duration);
-        // Brief pulses retain full damping even if a nearby edge moves.
-        PulseMotion motion = motionLimit > riseLimit && duration >= 3
-            ? PulseMotion.Find(size, left, top, before, rise, map.PixelLevels(lead + 1)) : default;
+        PulseMotion motion = default;
+        if (motionLimit > riseLimit && duration >= 2)
+        {
+            if (duration >= 3)
+                motion = PulseMotion.Find(size, left, top, map, lead);
+            // A fast edge can fill one cell in two rises. A brief second
+            // rise must continue the first one's path to qualify.
+            if (motion == default && lead > 0 && map.PulseDuration(region, lead - 1) >= 3)
+                motion = PulseMotion.Find(size, left, top, map, lead, continuation: true);
+        }
         // A later flash can already contribute to the centered blend.
         int verifyThrough = Math.Min(duration + radius, delay - lead);
         byte untilRelease = checked((byte)(lead + duration + radius + 1));
@@ -143,8 +151,7 @@ sealed class PulseCorrection
     {
         // Keep even weak excursions that actually reversed. A strong rise can
         // still be high when another part of the cell returns first.
-        const int strongRise = (int)(PulseMap.Threshold * 255);
-        return peak > before && (peak > after || peak - before >= strongRise);
+        return peak > before && (peak > after || peak - before >= Threshold);
     }
 
     // Read-only between Observe and Apply. Regions are just a fast skip.
@@ -204,11 +211,61 @@ sealed class PulseCorrection
         }
     }
 
+    // The motion check follows the object. As it leaves, a separate flash
+    // at the old screen position can be too small to raise the cell average.
+    private int TrailingFlashHold(int pixel, int phase)
+    {
+        // A moving hold needs at least three buffered frames, including
+        // the lead frame for a two-sample continuation.
+        for (int duration = 1; duration <= 2; duration++)
+        {
+            int lead = Math.Min(radius, delay - duration);
+            // Only check new rises at or after the expected drop, as soon
+            // as they enter the blend and their return is available.
+            if (phase > lead + radius + 1)
+                continue;
+
+            int before = map.PixelLevels(lead - 1)[pixel];
+            int peak = map.PixelLevels(lead)[pixel];
+            if (peak - before <= Threshold)
+                continue;
+
+            // A textured edge can also brighten and then reveal a very
+            // different background. Look for a return to the same level.
+            int after = map.PixelLevels(lead + duration)[pixel];
+            if (peak - after > Threshold && Math.Abs(before - after) <= PulseMotion.Tolerance)
+                return lead + duration + radius + 1;
+        }
+        return 0;
+    }
+
     private bool ApplyPixel(byte[] filtered, int pixel)
     {
         int phase = holds[pixel] & Countdown;
         int moving = holds[pixel] & Moving;
-        bool active = phase > radius + 1;
+        int drop = phase - radius - 1;
+        bool active = drop > 0;
+        // The last radius steps of the active hold can blend in the drop.
+        if (active && moving != 0 && phase <= 2 * radius + 1)
+        {
+            int flashHold = TrailingFlashHold(pixel, phase);
+            if (flashHold > 0)
+            {
+                phase = flashHold;
+                moving = 0;
+            }
+        }
+
+        // A second rise after the drop can prop up the old bright object.
+        // Recheck the blend tail as more of it arrives. Withdraw the faster
+        // rate without extending the hold for an unconfirmed rise.
+        if (active && moving != 0 && radius > 0 && delay > drop)
+        {
+            int tail = Math.Min(delay, drop + radius);
+            if (map.PixelLevels(tail)[pixel] - map.PixelLevels(drop)[pixel] > Threshold)
+                moving = 0;
+        }
+
         bool behind = false;
         int start = pixel * 3;
         for (int p = start; p < start + 3; p++)

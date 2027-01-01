@@ -53,8 +53,8 @@ to restore this preset. The red range below 280 ms is a tuning guide. At the
 default, some changes may fall outside the lookahead window.
 
 Pulse correction checks individual pixels inside each detected region.
-With the default grid and pulse settings, steady movement can pass more
-quickly in the normal picture. No diagnostic shortcut is needed.
+With the default grid and pulse settings, the normal picture can follow
+steady movement at more angles. No diagnostic shortcut is needed.
 An incorrect movement match can make brightness changes more visible.
 It can still slow moving objects or miss small, weak or color-only flashes.
 It uses extra memory for brightness history as the lookahead increases.

@@ -741,24 +741,35 @@ static class LiveChecks
     {
         // The bright band crosses x = 48 on sample one. Supply an identical
         // 32-level filtered step in each run to isolate the pulse limiter.
-        Size size = new(112, 48);
+        Size size = new(176, 80);
         LiveSettings settings = LiveSettings.Defaults with { SmoothingSteps = 0 };
-        int pixel = 24 * size.Width + 48;
-        int FirstStep(int speed, bool flash = false, int width = 24)
+        int pixel = 40 * size.Width + 48;
+
+        void DrawBand(byte[] raw, int n, int speed, int width, int vertical, int origin = 48)
+        {
+            Array.Clear(raw);
+            int right = origin + n * speed;
+            int left = right - width;
+            if (left < size.Width)
+                for (int y = 0; y < size.Height; y++)
+                {
+                    // A pattern travelling with the band makes vertical drift visible.
+                    int sourceY = y - n * vertical;
+                    byte level = vertical == 0 ? (byte)210 : (byte)(210 + 16 * Math.Sin(sourceY * 0.4));
+                    raw.AsSpan(3 * (y * size.Width + left), 3 * Math.Min(width, size.Width - left)).Fill(level);
+                }
+        }
+
+        int FirstStep(int speed, bool flash = false, int width = 24, int vertical = 0)
         {
             PulseCorrection correction = new(size, settings);
             byte[] raw = new byte[size.Width * size.Height * 3];
             byte[] picture = new byte[raw.Length];
             for (int n = 0; n <= settings.PictureDelayFrames() + 1; n++)
             {
-                Array.Clear(raw);
-                int right = 48 + n * speed;
-                int left = right - width;
-                if (left < size.Width)
-                    for (int y = 0; y < size.Height; y++)
-                        raw.AsSpan(3 * (y * size.Width + left), 3 * Math.Min(width, size.Width - left)).Fill(210);
+                DrawBand(raw, n, speed, width, vertical);
                 if (flash && n == 3)
-                    raw.AsSpan(3 * (pixel + 2 * speed), 3).Fill(252);
+                    raw.AsSpan(3 * (pixel + 2 * (speed + vertical * size.Width)), 3).Fill(252);
                 if (!correction.Observe(raw))
                     continue;
                 if (n == settings.PictureDelayFrames())
@@ -779,6 +790,110 @@ static class LiveChecks
             throw new InvalidDataException("Steady translation missed the bounded motion step.");
         if (FirstStep(6, flash: true) != 2 || FirstStep(8) != 2 || FirstStep(7, width: 7) != 2)
             throw new InvalidDataException("A changing highlight, fast edge or brief pulse lost its original damping.");
+        if (FirstStep(5, vertical: 2) != 24 || FirstStep(6, vertical: -3) != 24)
+            throw new InvalidDataException("Steady oblique movement missed the bounded motion step.");
+        if (FirstStep(5, flash: true, vertical: 2) != 2 || FirstStep(7, vertical: 4) != 2)
+            throw new InvalidDataException("A moving highlight or a fast oblique edge lost its original damping.");
+
+        // The same eight-pixel step can qualify later in a stream. The
+        // leading edge crosses x = 64 at sample 3, with two prior frames.
+        LiveSettings blended = settings with { SmoothingSteps = 1 };
+        int FastStep(int speed, int vertical = 0, bool lateStart = false, bool flash = false,
+            bool split = false, bool rebound = false)
+        {
+            PulseCorrection correction = new(size, blended);
+            byte[] raw = new byte[size.Width * size.Height * 3];
+            byte[] picture = new byte[raw.Length];
+            // With an eight-pixel head start, the same cell brightens on
+            // samples 2 and 3. Its second rise lasts only two samples.
+            int edge = split ? 72 : 64;
+            int target = 40 * size.Width + edge;
+            for (int n = 0; n <= blended.PictureDelayFrames() + 2; n++)
+            {
+                DrawBand(raw, n, speed, 36, vertical, edge - 2 * speed);
+                if (lateStart && n == 1)
+                    Array.Clear(raw);
+                if (flash && n == 5)
+                    raw.AsSpan(3 * (target + 2 * (speed + vertical * size.Width)), 3).Fill(252);
+                // At eight pixels per sample the cell drops on sample 8.
+                if (rebound && n == 9)
+                    raw.AsSpan(3 * target, 3).Fill(252);
+                if (!correction.Observe(raw))
+                    continue;
+                if (n < blended.PictureDelayFrames() + 2)
+                {
+                    correction.Apply(picture);
+                    continue;
+                }
+                picture.AsSpan(3 * target, 3).Fill(32);
+                return correction.Apply(picture)[3 * target];
+            }
+            throw new InvalidDataException("The fast band never reached the delayed picture.");
+        }
+
+        if (FastStep(8) != 24 || FastStep(10, -3) != 24 || FastStep(12) != 24)
+            throw new InvalidDataException("A steady fast path missed its motion step.");
+        if (FastStep(8, lateStart: true) != 2 || FastStep(10, -3, flash: true) != 2 || FastStep(13) != 2)
+            throw new InvalidDataException("Missing history, a moving flash or excessive speed bypassed damping.");
+        if (FastStep(12, split: true) != 24 || FastStep(12, flash: true, split: true) != 2)
+            throw new InvalidDataException("A second rise lost the fast path or admitted a changing highlight.");
+        if (FastStep(8, rebound: true) != 2)
+            throw new InvalidDataException("A new rise in the blend tail propped up the old moving object.");
+
+        // Five matching samples after entering the window cannot establish
+        // that this particular light was already there before the rise.
+        bool EntersFromEdge(int x)
+        {
+            Size strip = new(96, 1);
+            PulseMap map = new(strip, 24, 6, trackPixels: true);
+            PulseMotion motion = new(12, 0);
+            for (int t = -2; t <= 5; t++)
+            {
+                byte[] raw = new byte[strip.Width * 3];
+                int position = x + (t - 2) * motion.X;
+                if ((uint)position < strip.Width)
+                    raw.AsSpan(position * 3, 3).Fill(255);
+                map.Measure(raw);
+            }
+            return motion.Carries(map, strip, 1, 4, x, 0, 2, 255);
+        }
+        if (EntersFromEdge(32) || !EntersFromEdge(44))
+            throw new InvalidDataException("A clipped fast path lost its pre-rise visibility requirement.");
+
+        // The (5, 2) band leaves the cell on sample 8. A new flash at the
+        // original pixel is too small to cause another rise in the cell mean.
+        foreach (int duration in new[] { 1, 2 })
+        {
+            PulseCorrection correction = new(size, blended);
+            byte[] raw = new byte[size.Width * size.Height * 3];
+            byte[] picture = new byte[raw.Length];
+            for (int n = 0; n <= blended.PictureDelayFrames() + 8; n++)
+            {
+                DrawBand(raw, n, 5, 24, 2);
+                if (n >= 8 && n < 8 + duration)
+                    raw.AsSpan(3 * pixel, 3).Fill(252);
+                // A third pixel reveals a different background after the edge.
+                if (n >= 8)
+                    raw.AsSpan(3 * (pixel + 2), 3).Fill(n == 8 ? (byte)252 : (byte)144);
+                if (!correction.Observe(raw))
+                    continue;
+
+                int t = n - blended.PictureDelayFrames();
+                // Supply identical steps to all three pixels.
+                // The centered blend first sees sample 8 at picture 7.
+                byte step = t switch { 1 or 7 => 32, 8 => 64, _ => 0 };
+                picture.AsSpan(3 * pixel, 9).Fill(step);
+                byte[] shown = correction.Apply(picture);
+                if (t == 1 && shown[3 * pixel] != 24)
+                    throw new InvalidDataException("A later flash slowed the earlier steady motion.");
+                if (t == 7 && (shown[3 * pixel] != 2 || shown[3 * (pixel + 1)] != 24))
+                    throw new InvalidDataException("A trailing flash inherited motion speed or slowed its neighbor.");
+                if (t == 7 && shown[3 * (pixel + 2)] != 24)
+                    throw new InvalidDataException("A different background was mistaken for a local return.");
+                if (t == 8 && shown[3 * pixel] != 4)
+                    throw new InvalidDataException("A trailing flash lost its hold at the peak.");
+            }
+        }
     }
 
     private static void CheckLocalRecovery()

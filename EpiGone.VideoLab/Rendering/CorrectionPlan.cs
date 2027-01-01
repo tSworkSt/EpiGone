@@ -43,14 +43,14 @@ static class CorrectionPlan
         Sample? previous = null;
         int next = 1, total = 0, changed = 0;
 
-        foreach ((int timeMs, Bitmap image) in VideoReader.Read(input, preserveStart: true, cancellation: stop))
+        foreach ((int timeMs, Bitmap image) in VideoReader.Read(input, stop))
         {
             Sample sample = new(timeMs);
             int w = image.Width / Columns, h = image.Height / Rows;
             for (int i = 0; i < Cells; i++)
             {
                 Rectangle area = new(i % Columns * w, i / Columns * h, w, h);
-                sample.Colors[i] = RegionColor.Measure(image, area);
+                sample.Colors[i] = MeasureRegion(image, area);
             }
             window.Add(sample);
 
@@ -97,6 +97,23 @@ static class CorrectionPlan
                 changed++;
             total++;
         }
+    }
+
+    private static RegionColor MeasureRegion(Bitmap image, Rectangle area)
+    {
+        double r = 0, g = 0, b = 0;
+        for (int y = area.Top; y < area.Bottom; y++)
+        {
+            for (int x = area.Left; x < area.Right; x++)
+            {
+                Color pixel = image.GetPixel(x, y);
+                r += Brightness.ToLinear(pixel.R);
+                g += Brightness.ToLinear(pixel.G);
+                b += Brightness.ToLinear(pixel.B);
+            }
+        }
+
+        return RegionColor.FromLinear(r, g, b, area.Width * area.Height);
     }
 
     private static void CheckPeak(List<Sample> frames, int start, double threshold, int maxPulseMs)

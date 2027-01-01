@@ -1,4 +1,3 @@
-using System.Drawing;
 using System.Runtime.CompilerServices;
 
 // CIE 1976 u' and v' describe color separately from linear luminance.
@@ -11,23 +10,6 @@ readonly record struct RegionColor(double Luminance, double U, double V)
         double du = U - other.U;
         double dv = V - other.V;
         return Math.Sqrt(du * du + dv * dv);
-    }
-
-    public static RegionColor Measure(Bitmap image, Rectangle area)
-    {
-        double r = 0, g = 0, b = 0;
-        for (int y = area.Top; y < area.Bottom; y++)
-        {
-            for (int x = area.Left; x < area.Right; x++)
-            {
-                Color pixel = image.GetPixel(x, y);
-                r += Brightness.ToLinear(pixel.R);
-                g += Brightness.ToLinear(pixel.G);
-                b += Brightness.ToLinear(pixel.B);
-            }
-        }
-
-        return FromLinear(r, g, b, area.Width * area.Height);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

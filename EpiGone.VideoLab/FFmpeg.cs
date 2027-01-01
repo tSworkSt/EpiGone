@@ -43,39 +43,4 @@ static class FFmpeg
 
         return "ffmpeg.exe";
     }
-
-    public static async Task<string> ReadMatrixAsync(string input, CancellationToken stop)
-    {
-        string directory = Path.GetDirectoryName(FindExecutable()) ?? "";
-        ProcessStartInfo start = new(Path.Combine(directory, "ffprobe.exe"), [
-            "-v", "error", "-protocol_whitelist", "file,pipe", "-select_streams", "V:0",
-            "-show_entries", "stream=color_space,color_transfer,color_range", "-of", "default=nw=1", input
-        ])
-        {
-            UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true
-        };
-        using Process probe = Process.Start(start)!;
-        try
-        {
-            string metadata = await probe.StandardOutput.ReadToEndAsync(stop);
-            await probe.WaitForExitAsync(stop);
-            if (probe.ExitCode != 0)
-                throw new InvalidDataException("FFprobe could not inspect the input video.");
-
-            string matrix = "unknown";
-            foreach (string line in metadata.Split('\n', StringSplitOptions.TrimEntries))
-            {
-                if (line is "color_transfer=smpte2084" or "color_transfer=arib-std-b67" or "color_range=pc")
-                    throw new InvalidDataException("Correction currently requires limited-range SDR input.");
-                if (line.StartsWith("color_space=", StringComparison.Ordinal))
-                    matrix = line["color_space=".Length..];
-            }
-            return matrix;
-        }
-        finally
-        {
-            if (!probe.HasExited)
-                probe.Kill();
-        }
-    }
 }
